@@ -109,6 +109,9 @@ static inline MTLTextureUsage getMetalTextureUsage(TextureUsage usage) {
     if (any(usage & TextureUsage::GEN_MIPMAPPABLE)) {
         u |= (MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
     }
+    if (any(usage & TextureUsage::STORAGE)) {
+        u |= (MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite);
+    }
 
     return MTLTextureUsage(u);
 }
@@ -1627,8 +1630,28 @@ id<MTLArgumentEncoder> MetalDescriptorSetLayout::getArgumentEncoderSlow(id<MTLDe
             case DescriptorType::STORAGE_IMAGE_2D_ARRAY_UINT:
             case DescriptorType::STORAGE_IMAGE_3D_FLOAT:
             case DescriptorType::STORAGE_IMAGE_3D_INT:
-            case DescriptorType::STORAGE_IMAGE_3D_UINT:
+            case DescriptorType::STORAGE_IMAGE_3D_UINT: {
+                MTLArgumentDescriptor* textureArgument = [MTLArgumentDescriptor argumentDescriptor];
+                textureArgument.index = binding.binding * 2;
+                textureArgument.dataType = MTLDataTypeTexture;
+                if (is2dTypeDescriptor(binding.type)) {
+                    textureArgument.textureType = MTLTextureType2D;
+                } else if (is2dArrayTypeDescriptor(binding.type)) {
+                    textureArgument.textureType = MTLTextureType2DArray;
+                } else {
+                    assert_invariant(is3dTypeDescriptor(binding.type));
+                    textureArgument.textureType = MTLTextureType3D;
+                }
+                if (any(binding.flags & DescriptorFlags::READ_ONLY)) {
+                    textureArgument.access = MTLBindingAccessReadOnly;
+                } else if (any(binding.flags & DescriptorFlags::WRITE_ONLY)) {
+                    textureArgument.access = MTLBindingAccessWriteOnly;
+                } else {
+                    textureArgument.access = MTLBindingAccessReadWrite;
+                }
+                [arguments addObject:textureArgument];
                 break;
+            }
         }
     }
     if (arguments.count == 0) {
@@ -1691,7 +1714,8 @@ id<MTLBuffer> MetalDescriptorSet::finalizeAndGetBuffer(MetalDriver* driver, Shad
     auto const& bindings = layout->getBindings();
     auto textureTypes = utils::FixedCapacityVector<MTLTextureType>::with_capacity(bindings.size());
     for (auto const& binding : bindings) {
-        if (!hasShaderType(binding.stageFlags, stage)) {
+        if (!hasShaderType(binding.stageFlags, stage) ||
+                !DescriptorSetLayoutDescriptor::isSampler(binding.type)) {
             continue;
         }
         MTLTextureType textureType = MTLTextureType2D;
@@ -1798,8 +1822,17 @@ id<MTLBuffer> MetalDescriptorSet::finalizeAndGetBuffer(MetalDriver* driver, Shad
             case DescriptorType::STORAGE_IMAGE_2D_ARRAY_UINT:
             case DescriptorType::STORAGE_IMAGE_3D_FLOAT:
             case DescriptorType::STORAGE_IMAGE_3D_INT:
-            case DescriptorType::STORAGE_IMAGE_3D_UINT:
+            case DescriptorType::STORAGE_IMAGE_3D_UINT: {
+                auto found = textures.find(binding.binding);
+                if (found == textures.end()) {
+                    [encoder setTexture:getOrCreateEmptyTexture(driver->mContext)
+                                atIndex:binding.binding * 2];
+                    continue;
+                }
+                auto const& textureBinding = textures[binding.binding];
+                [encoder setTexture:textureBinding.texture atIndex:binding.binding * 2];
                 break;
+            }
         }
     }
 

@@ -484,6 +484,9 @@ void MetalDriver::updateDescriptorSetTexture(
 
     auto* descriptorSet = handle_cast<MetalDescriptorSet>(dsh);
     auto* texture = handle_cast<MetalTexture>(th);
+    if (UTILS_VERY_UNLIKELY(!texture)) {
+        return;
+    }
 
     auto const& bindings = descriptorSet->layout->getBindings();
     auto found = std::find_if(bindings.begin(), bindings.end(),
@@ -494,7 +497,10 @@ void MetalDriver::updateDescriptorSetTexture(
         return;
     }
 
-    id<MTLTexture> mtlTexture = texture->getMtlTextureForRead();
+    const bool isStorageImage = DescriptorSetLayoutDescriptor::isStorageImage(found->type);
+    const bool isWritable = isStorageImage && !any(found->flags & DescriptorFlags::READ_ONLY);
+    id<MTLTexture> mtlTexture =
+            isStorageImage ? texture->getMtlTextureForWrite() : texture->getMtlTextureForRead();
     if (texture->target == SamplerType::SAMPLER_EXTERNAL) {
         auto externalImage = texture->getExternalImage();
         assert_invariant(externalImage != nil);
@@ -506,10 +512,12 @@ void MetalDriver::updateDescriptorSetTexture(
 
     ShaderStageFlags stageFlags = found->stageFlags;
     if (any(stageFlags & ShaderStageFlags::VERTEX)) {
-        descriptorSet->vertexResources.push_back(mtlTexture);
+        (isWritable ? descriptorSet->vertexReadWriteResources : descriptorSet->vertexResources)
+                .push_back(mtlTexture);
     }
     if (any(stageFlags & ShaderStageFlags::FRAGMENT)) {
-        descriptorSet->fragmentResources.push_back(mtlTexture);
+        (isWritable ? descriptorSet->fragmentReadWriteResources : descriptorSet->fragmentResources)
+                .push_back(mtlTexture);
     }
 }
 
@@ -628,6 +636,8 @@ inline const char* stringify(TextureUsage usage) {
         case TextureUsage::BLIT_SRC: return "BLIT_SRC";
         case TextureUsage::BLIT_DST: return "BLIT_DST";
         case TextureUsage::PROTECTED: return "PROTECTED";
+        case TextureUsage::GEN_MIPMAPPABLE: return "GEN_MIPMAPPABLE";
+        case TextureUsage::STORAGE: return "STORAGE";
         case TextureUsage::DEFAULT: return "DEFAULT";
         default: return "UNKNOWN";
     }
@@ -941,11 +951,30 @@ static utils::CString toString(ShaderStageFlags flags) {
     return result;
 }
 
-const char* toString(DescriptorFlags flags) {
-    if (flags == DescriptorFlags::DYNAMIC_OFFSET) {
-        return "DYNAMIC_OFFSET";
+utils::CString toString(DescriptorFlags flags) {
+    utils::CString result;
+    auto append = [&result](const char* str) {
+        if (!result.empty()) {
+            result.append(" | ");
+        }
+        result.append(str);
+    };
+    if (any(flags & DescriptorFlags::DYNAMIC_OFFSET)) {
+        append("DYNAMIC_OFFSET");
     }
-    return "NONE";
+    if (any(flags & DescriptorFlags::UNFILTERABLE)) {
+        append("UNFILTERABLE");
+    }
+    if (any(flags & DescriptorFlags::READ_ONLY)) {
+        append("READ_ONLY");
+    }
+    if (any(flags & DescriptorFlags::WRITE_ONLY)) {
+        append("WRITE_ONLY");
+    }
+    if (result.empty()) {
+        return "NONE";
+    }
+    return result;
 }
 
 const char* toString(DescriptorType type) {
@@ -1015,7 +1044,7 @@ void MetalDriver::createDescriptorSetLayoutR(
         DEBUG_LOG("    {binding = %d, type = %s, count = %d, stage = %s, flags = %s},\n",
                 info.descriptors[i].binding, toString(info.descriptors[i].type),
                 info.descriptors[i].count, toString(info.descriptors[i].stageFlags).c_str_safe(),
-                toString(info.descriptors[i].flags));
+                toString(info.descriptors[i].flags).c_str_safe());
     }
     DEBUG_LOG("})\n");
 #endif
@@ -1433,7 +1462,61 @@ bool MetalDriver::isTextureFormatSupported(TextureFormat format) {
 }
 
 bool MetalDriver::isImageFormatSupported(TextureFormat format) {
-    return false;
+#if TARGET_OS_IOS
+    // Writable storage images in Metal argument buffers require Tier 2 argument buffer support on iOS.
+    if ([mContext->device argumentBuffersSupport] < MTLArgumentBuffersTier2) {
+        return false;
+    }
+#endif
+    // Derived from the Metal 3.0 Feature Set Tables ("Write" capability).
+    MTLPixelFormat const metalFormat = getMetalFormat(mContext, format);
+    switch (metalFormat) {
+        case MTLPixelFormatR8Unorm:
+        case MTLPixelFormatR8Snorm:
+        case MTLPixelFormatR8Uint:
+        case MTLPixelFormatR8Sint:
+        case MTLPixelFormatR16Unorm:
+        case MTLPixelFormatR16Snorm:
+        case MTLPixelFormatR16Uint:
+        case MTLPixelFormatR16Sint:
+        case MTLPixelFormatR16Float:
+        case MTLPixelFormatRG8Unorm:
+        case MTLPixelFormatRG8Snorm:
+        case MTLPixelFormatRG8Uint:
+        case MTLPixelFormatRG8Sint:
+        case MTLPixelFormatR32Uint:
+        case MTLPixelFormatR32Sint:
+        case MTLPixelFormatR32Float:
+        case MTLPixelFormatRG16Unorm:
+        case MTLPixelFormatRG16Snorm:
+        case MTLPixelFormatRG16Uint:
+        case MTLPixelFormatRG16Sint:
+        case MTLPixelFormatRG16Float:
+        case MTLPixelFormatRGBA8Unorm:
+        case MTLPixelFormatRGBA8Snorm:
+        case MTLPixelFormatRGBA8Uint:
+        case MTLPixelFormatRGBA8Sint:
+        case MTLPixelFormatRG32Uint:
+        case MTLPixelFormatRG32Sint:
+        case MTLPixelFormatRG32Float:
+        case MTLPixelFormatRGBA16Unorm:
+        case MTLPixelFormatRGBA16Snorm:
+        case MTLPixelFormatRGBA16Uint:
+        case MTLPixelFormatRGBA16Sint:
+        case MTLPixelFormatRGBA16Float:
+        case MTLPixelFormatRGBA32Uint:
+        case MTLPixelFormatRGBA32Sint:
+        case MTLPixelFormatRGBA32Float:
+            return true;
+
+        case MTLPixelFormatRGB10A2Unorm:
+        case MTLPixelFormatRG11B10Float:
+            return mContext->highestSupportedGpuFamily.apple >= 3 ||
+                   mContext->highestSupportedGpuFamily.mac >= 2;
+
+        default:
+            return false;
+    }
 }
 
 bool MetalDriver::isTextureSwizzleSupported() {
