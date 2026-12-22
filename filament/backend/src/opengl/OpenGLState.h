@@ -80,6 +80,7 @@ public:
     // Read-only query forwarding
     bool isES2() const noexcept { return mContext.isES2(); }
     bool hasFences() const noexcept { return mContext.hasFences(); }
+    bool supportsCompute() const noexcept { return mContext.supportsCompute(); }
     FeatureLevel getFeatureLevel() const noexcept { return mContext.getFeatureLevel(); }
     ShaderModel getShaderModel() const noexcept { return mContext.getShaderModel(); }
     template<int MAJOR, int MINOR>
@@ -474,7 +475,11 @@ void OpenGLState::bindBufferRange(GLenum target, GLuint index, GLuint buffer,
         state.buffers.targets[targetIndex].buffers[index].offset = offset;
         state.buffers.targets[targetIndex].buffers[index].size = size;
         state.buffers.genericBinding[targetIndex] = buffer;
-        glBindBufferRange(target, index, buffer, offset, size);
+        if (buffer) {
+            glBindBufferRange(target, index, buffer, offset, size);
+        } else {
+            glBindBufferBase(target, index, 0);
+        }
     }
 #endif
 }

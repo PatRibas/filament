@@ -366,7 +366,11 @@ void OpenGLState::deleteBuffer(GLuint buffer, GLenum target) noexcept {
     assert_invariant(mContext.getFeatureLevel() >= FeatureLevel::FEATURE_LEVEL_1 ||
             (target != GL_UNIFORM_BUFFER && target != GL_TRANSFORM_FEEDBACK_BUFFER));
 
-    if (target == GL_UNIFORM_BUFFER || target == GL_TRANSFORM_FEEDBACK_BUFFER) {
+    if (target == GL_UNIFORM_BUFFER || target == GL_TRANSFORM_FEEDBACK_BUFFER
+#if defined(BACKEND_OPENGL_LEVEL_GLES31)
+            || target == GL_SHADER_STORAGE_BUFFER
+#endif
+    ) {
         auto& indexedBinding = state.buffers.targets[targetIndex];
         UTILS_NOUNROLL
         for (auto& entry: indexedBinding.buffers) {
@@ -381,10 +385,27 @@ void OpenGLState::deleteBuffer(GLuint buffer, GLenum target) noexcept {
 }
 
 void OpenGLState::unbindBuffer(GLenum target, GLuint buffer) noexcept {
+    if (!buffer) {
+        return;
+    }
     size_t const targetIndex = getIndexForBufferTarget(target);
-    if (buffer && state.buffers.genericBinding[targetIndex] == buffer) {
+    if (state.buffers.genericBinding[targetIndex] == buffer) {
         bindBuffer(target, 0);
     }
+#ifndef FILAMENT_SILENCE_NOT_SUPPORTED_BY_ES2
+    if (target == GL_UNIFORM_BUFFER || target == GL_TRANSFORM_FEEDBACK_BUFFER
+#if defined(BACKEND_OPENGL_LEVEL_GLES31)
+            || (supportsCompute() && target == GL_SHADER_STORAGE_BUFFER)
+#endif
+    ) {
+        auto& indexedBinding = state.buffers.targets[targetIndex];
+        for (GLuint index = 0; index < MAX_BUFFER_BINDINGS; ++index) {
+            if (indexedBinding.buffers[index].name == buffer) {
+                bindBufferRange(target, index, 0, 0, 0);
+            }
+        }
+    }
+#endif
 }
 
 void OpenGLState::deleteVertexArray(GLuint vao) noexcept {
@@ -518,14 +539,16 @@ void OpenGLState::syncState() noexcept {
         for (auto const target: {
                 GL_UNIFORM_BUFFER,
                 GL_TRANSFORM_FEEDBACK_BUFFER,
-#if defined(BACKEND_OPENGL_LEVEL_GLES31)
-                GL_SHADER_STORAGE_BUFFER,
-#endif
                 GL_PIXEL_PACK_BUFFER,
                 GL_PIXEL_UNPACK_BUFFER,
         }) {
             glBindBuffer(target, 0);
         }
+#if defined(BACKEND_OPENGL_LEVEL_GLES31)
+        if (supportsCompute()) {
+            glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+        }
+#endif
 
         for (size_t bufferIndex = 0; bufferIndex < MAX_BUFFER_BINDINGS; ++bufferIndex) {
             if (bufferIndex < (size_t)gets.max_uniform_buffer_bindings) {
@@ -535,6 +558,13 @@ void OpenGLState::syncState() noexcept {
             if (bufferIndex < (size_t)gets.max_transform_feedback_separate_attribs) {
                 glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, bufferIndex, 0);
             }
+
+#if defined(BACKEND_OPENGL_LEVEL_GLES31)
+            if (supportsCompute() &&
+                    bufferIndex < (size_t)gets.max_shader_storage_buffer_bindings) {
+                glBindBufferBase(GL_SHADER_STORAGE_BUFFER, bufferIndex, 0);
+            }
+#endif
         }
 #endif
     }

@@ -177,6 +177,9 @@ void OpenGLProgram::initializeProgramState(OpenGLState& gls, GLuint program,
 
     GLuint tmu = 0;
     GLuint binding = 0;
+#if defined(BACKEND_OPENGL_LEVEL_GLES31) && defined(BACKEND_OPENGL_VERSION_GL)
+    GLuint ssboBinding = 0;
+#endif
 
     // needed for samplers
     gls.useProgram(program);
@@ -185,8 +188,7 @@ void OpenGLProgram::initializeProgramState(OpenGLState& gls, GLuint program,
     for (descriptor_set_t set = 0; set < MAX_DESCRIPTOR_SET_COUNT; set++) {
         for (Program::Descriptor const& entry: lazyInitializationData.descriptorBindings[set]) {
             switch (entry.type) {
-                case DescriptorType::UNIFORM_BUFFER:
-                case DescriptorType::SHADER_STORAGE_BUFFER: {
+                case DescriptorType::UNIFORM_BUFFER: {
                     if (!entry.name.empty()) {
 #ifndef FILAMENT_SILENCE_NOT_SUPPORTED_BY_ES2
                         if (UTILS_LIKELY(!gls.isES2())) {
@@ -229,6 +231,45 @@ void OpenGLProgram::initializeProgramState(OpenGLState& gls, GLuint program,
                             }
                         }
                     }
+                    break;
+                }
+                case DescriptorType::SHADER_STORAGE_BUFFER: {
+#if defined(BACKEND_OPENGL_LEVEL_GLES31)
+#if defined(__ANDROID__)
+                    using glext::glGetProgramResourceIndex;
+                    using glext::glGetProgramResourceiv;
+#endif
+                    if (!entry.name.empty() && gls.supportsCompute()) {
+                        std::string const ssboBlockName = std::string(entry.name.c_str()) + "_ssbo";
+                        GLuint index = glGetProgramResourceIndex(
+                                program, GL_SHADER_STORAGE_BLOCK, ssboBlockName.c_str());
+                        if (index == GL_INVALID_INDEX) {
+                            index = glGetProgramResourceIndex(
+                                    program, GL_SHADER_STORAGE_BLOCK, entry.name.c_str());
+                        }
+                        GLuint const maxSsboBindings = std::min<GLuint>(
+                                OpenGLState::MAX_BUFFER_BINDINGS,
+                                GLuint(std::max<GLint>(0, gls.gets.max_shader_storage_buffer_bindings)));
+                        if (index != GL_INVALID_INDEX) {
+#if defined(BACKEND_OPENGL_VERSION_GL)
+                            if (UTILS_LIKELY(ssboBinding < maxSsboBindings)) {
+                                glShaderStorageBlockBinding(program, index, ssboBinding);
+                                mBindingMap.insert(set, entry.binding, { ssboBinding, entry.type });
+                                ++ssboBinding;
+                            }
+#else
+                            GLenum const prop = GL_BUFFER_BINDING;
+                            GLint assignedBinding = -1;
+                            glGetProgramResourceiv(program, GL_SHADER_STORAGE_BLOCK, index,
+                                    1, &prop, 1, nullptr, &assignedBinding);
+                            if (assignedBinding >= 0 && GLuint(assignedBinding) < maxSsboBindings) {
+                                mBindingMap.insert(set, entry.binding,
+                                        { GLuint(assignedBinding), entry.type });
+                            }
+#endif
+                        }
+                    }
+#endif
                     break;
                 }
                 case DescriptorType::SAMPLER_2D_FLOAT:

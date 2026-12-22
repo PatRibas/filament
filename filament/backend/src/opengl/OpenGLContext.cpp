@@ -110,6 +110,23 @@ OpenGLContext::OpenGLContext(OpenGLPlatform& platform,
     glGetIntegerv(GL_MAX_3D_TEXTURE_SIZE,               &gets.max_3d_texture_size);
     glGetIntegerv(GL_MAX_ARRAY_TEXTURE_LAYERS,          &gets.max_array_texture_layers);
 
+#ifndef FILAMENT_SILENCE_NOT_SUPPORTED_BY_ES2
+#if defined(BACKEND_OPENGL_LEVEL_GLES31)
+    if (supportsCompute()) {
+        glGetIntegerv(GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS,
+                &gets.max_shader_storage_buffer_bindings);
+        glGetIntegerv(GL_MAX_COMPUTE_SHADER_STORAGE_BLOCKS,
+                &gets.max_compute_shader_storage_blocks);
+        glGetIntegerv(GL_MAX_FRAGMENT_SHADER_STORAGE_BLOCKS,
+                &gets.max_fragment_shader_storage_blocks);
+        glGetIntegerv(GL_MAX_VERTEX_SHADER_STORAGE_BLOCKS,
+                &gets.max_vertex_shader_storage_blocks);
+        glGetIntegerv(GL_MAX_COMBINED_SHADER_STORAGE_BLOCKS,
+                &gets.max_combined_shader_storage_blocks);
+    }
+#endif
+#endif
+
     bool const checkDeviceSamplerLimits = driverConfig.featureFlagManager &&
             driverConfig.featureFlagManager->features.material.check_device_sampler_limits;
     mFeatureLevel = resolveFeatureLevel(major, minor, ext, gets, bugs, checkDeviceSamplerLimits);
@@ -153,6 +170,12 @@ OpenGLContext::OpenGLContext(OpenGLPlatform& platform,
                 &gets.num_program_binary_formats);
         glGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT,
                 &gets.uniform_buffer_offset_alignment);
+#if defined(BACKEND_OPENGL_LEVEL_GLES31)
+        if (supportsCompute()) {
+            glGetIntegerv(GL_SHADER_STORAGE_BUFFER_OFFSET_ALIGNMENT,
+                    &gets.shader_storage_buffer_offset_alignment);
+        }
+#endif
 #endif
     }
 
@@ -626,6 +649,7 @@ FeatureLevel OpenGLContext::resolveFeatureLevel(GLint major, GLint minor,
     constexpr auto const caps3 = FEATURE_LEVEL_CAPS[+FeatureLevel::FEATURE_LEVEL_3];
     constexpr GLint MAX_VERTEX_SAMPLER_COUNT = caps3.MAX_VERTEX_SAMPLER_COUNT;
     constexpr GLint MAX_FRAGMENT_SAMPLER_COUNT = caps3.MAX_FRAGMENT_SAMPLER_COUNT;
+    constexpr GLint FL3_MAX_SSBO_COUNT = caps3.MAX_SSBO_COUNT;
 
     (void)exts;
     (void)gets;
@@ -633,6 +657,12 @@ FeatureLevel OpenGLContext::resolveFeatureLevel(GLint major, GLint minor,
 
     bool const hasVertexTextureUnits = !requireVertexTextureUnits ||
             gets.max_vertex_texture_image_units >= MAX_VERTEX_SAMPLER_COUNT;
+    bool const hasFl3SsboSupport =
+            gets.max_shader_storage_buffer_bindings >= FL3_MAX_SSBO_COUNT &&
+            gets.max_compute_shader_storage_blocks >= FL3_MAX_SSBO_COUNT &&
+            gets.max_fragment_shader_storage_blocks >= FL3_MAX_SSBO_COUNT &&
+            gets.max_vertex_shader_storage_blocks >= FL3_MAX_SSBO_COUNT &&
+            gets.max_combined_shader_storage_blocks >= FL3_MAX_SSBO_COUNT;
 
     FeatureLevel featureLevel = FeatureLevel::FEATURE_LEVEL_1;
 
@@ -648,7 +678,8 @@ FeatureLevel OpenGLContext::resolveFeatureLevel(GLint major, GLint minor,
                 if (gets.max_texture_image_units >= MAX_FRAGMENT_SAMPLER_COUNT &&
                     hasVertexTextureUnits &&
                     gets.max_combined_texture_image_units >=
-                            (MAX_FRAGMENT_SAMPLER_COUNT + MAX_VERTEX_SAMPLER_COUNT)) {
+                            (MAX_FRAGMENT_SAMPLER_COUNT + MAX_VERTEX_SAMPLER_COUNT) &&
+                    hasFl3SsboSupport) {
                     featureLevel = FeatureLevel::FEATURE_LEVEL_3;
                 }
             }
@@ -679,7 +710,8 @@ FeatureLevel OpenGLContext::resolveFeatureLevel(GLint major, GLint minor,
             if (gets.max_texture_image_units >= MAX_FRAGMENT_SAMPLER_COUNT &&
                 hasVertexTextureUnits &&
                 gets.max_combined_texture_image_units >=
-                (MAX_FRAGMENT_SAMPLER_COUNT + MAX_VERTEX_SAMPLER_COUNT)) {
+                (MAX_FRAGMENT_SAMPLER_COUNT + MAX_VERTEX_SAMPLER_COUNT) &&
+                hasFl3SsboSupport) {
                 featureLevel = FeatureLevel::FEATURE_LEVEL_3;
             }
         }

@@ -64,39 +64,27 @@ GLDescriptorSet::GLDescriptorSet(OpenGLState& gl, DescriptorSetLayoutHandle dslh
         // now we'll initialize the alternative for each way we can handle this descriptor.
         auto& desc = descriptors[index].desc;
         switch (entry.type) {
-            case DescriptorType::UNIFORM_BUFFER: {
-                // A uniform buffer can have dynamic offsets or not and have special handling for
-                // ES2 (where we need to emulate it). That's four alternatives.
+            case DescriptorType::UNIFORM_BUFFER:
+            case DescriptorType::SHADER_STORAGE_BUFFER: {
+                bool const isSsbo = entry.type == DescriptorType::SHADER_STORAGE_BUFFER;
                 bool const dynamicOffset = any(entry.flags & DescriptorFlags::DYNAMIC_OFFSET) &&
                         dynamicBufferCount < CONFIG_UNIFORM_BINDING_COUNT;
                 dynamicBuffers.set(index, dynamicOffset);
-                if (UTILS_UNLIKELY(gl.isES2())) {
+                if (UTILS_UNLIKELY(!isSsbo && gl.isES2())) {
                     if (dynamicOffset) {
                         dynamicBufferCount++;
                     }
                     desc.emplace<BufferGLES2>(dynamicOffset);
                 } else {
-                    auto const type = GLUtils::getBufferBindingType(BufferObjectBinding::UNIFORM);
+                    auto const type = GLUtils::getBufferBindingType(isSsbo
+                            ? BufferObjectBinding::SHADER_STORAGE
+                            : BufferObjectBinding::UNIFORM);
                     if (dynamicOffset) {
                         dynamicBufferCount++;
                         desc.emplace<DynamicBuffer>(type);
                     } else {
                         desc.emplace<Buffer>(type);
                     }
-                }
-                break;
-            }
-            case DescriptorType::SHADER_STORAGE_BUFFER: {
-                // shader storage buffers are not supported on ES2, So that's two alternatives.
-                bool const dynamicOffset = any(entry.flags & DescriptorFlags::DYNAMIC_OFFSET) &&
-                        dynamicBufferCount < CONFIG_UNIFORM_BINDING_COUNT;
-                dynamicBuffers.set(index, dynamicOffset);
-                auto const type = GLUtils::getBufferBindingType(BufferObjectBinding::SHADER_STORAGE);
-                if (dynamicOffset) {
-                    dynamicBufferCount++;
-                    desc.emplace<DynamicBuffer>(type);
-                } else {
-                    desc.emplace<Buffer>(type);
                 }
                 break;
             }
@@ -146,16 +134,27 @@ GLDescriptorSet::GLDescriptorSet(OpenGLState& gl, DescriptorSetLayoutHandle dslh
     }
 }
 
-void GLDescriptorSet::update(OpenGLState&,
+void GLDescriptorSet::update(OpenGLState& gl,
         descriptor_binding_t binding, GLBufferObject* bo, size_t offset, size_t size) noexcept {
     assert_invariant(binding < descriptors.size());
     if (UTILS_VERY_UNLIKELY(binding >= descriptors.size())) {
         return;
     }
-    std::visit([=](auto&& arg) {
+    std::visit([=, &gl](auto&& arg) {
         using T = std::decay_t<decltype(arg)>;
         if constexpr (std::is_same_v<T, Buffer> || std::is_same_v<T, DynamicBuffer>) {
             assert_invariant(arg.target != 0);
+#if defined(BACKEND_OPENGL_LEVEL_GLES31)
+            if (bo && arg.target == GL_SHADER_STORAGE_BUFFER &&
+                    gl.gets.shader_storage_buffer_offset_alignment > 0) {
+                FILAMENT_CHECK_PRECONDITION(
+                        offset % size_t(gl.gets.shader_storage_buffer_offset_alignment) == 0)
+                        << "SSBO offset (" << offset << ") is not a multiple of "
+                        << gl.gets.shader_storage_buffer_offset_alignment << ".";
+            }
+#else
+            (void)gl;
+#endif
             arg.id = bo ? bo->gl.id : 0;
             arg.offset = uint32_t(offset);
             arg.size = uint32_t(size);

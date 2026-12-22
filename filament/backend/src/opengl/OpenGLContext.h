@@ -140,6 +140,20 @@ public:
 #endif
     }
 
+    bool supportsCompute() const noexcept {
+#if defined(BACKEND_OPENGL_LEVEL_GLES31)
+#   if defined(__ANDROID__) && !defined(FILAMENT_SILENCE_NOT_SUPPORTED_BY_ES2)
+        if (!glext::glDispatchCompute || !glext::glGetProgramResourceIndex ||
+                !glext::glGetProgramResourceiv) {
+            return false;
+        }
+#   endif
+        return isAtLeastGL<4, 3>() || isAtLeastGLES<3, 1>();
+#else
+        return false;
+#endif
+    }
+
     ShaderModel getShaderModel() const noexcept { return mShaderModel; }
     FeatureLevel getFeatureLevel() const noexcept { return mFeatureLevel; }
     
@@ -151,11 +165,16 @@ public:
     // glGet*() values
     struct Gets {
         GLfloat max_anisotropy;
+        GLint max_combined_shader_storage_blocks;
         GLint max_combined_texture_image_units;
+        GLint max_compute_shader_storage_blocks;
         GLint max_draw_buffers;
+        GLint max_fragment_shader_storage_blocks;
         GLint max_renderbuffer_size;
         GLint max_samples;
+        GLint max_shader_storage_buffer_bindings;
         GLint max_texture_image_units;
+        GLint max_vertex_shader_storage_blocks;
         GLint max_vertex_texture_image_units;
         GLint max_texture_size;
         GLint max_cubemap_texture_size;
@@ -165,6 +184,7 @@ public:
         GLint max_uniform_block_size;
         GLint max_uniform_buffer_bindings;
         GLint num_program_binary_formats;
+        GLint shader_storage_buffer_offset_alignment;
         GLint uniform_buffer_offset_alignment;
     } gets = {};
 

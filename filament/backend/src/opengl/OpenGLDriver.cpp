@@ -921,6 +921,9 @@ void OpenGLDriver::createBufferObjectName(Handle<HwBufferObject> boh,
 void OpenGLDriver::createBufferObjectCommon(OpenGLState& gl, Handle<HwBufferObject> boh, uint32_t byteCount,
         BufferObjectBinding bindingType, BufferUsage usage, utils::ImmutableCString&& tag) {
     assert_invariant(byteCount > 0);
+    FILAMENT_CHECK_PRECONDITION(
+            !any(bindingType & BufferObjectBinding::SHADER_STORAGE) || gl.supportsCompute())
+            << "SHADER_STORAGE buffers require OpenGL 4.3 or OpenGL ES 3.1.";
     if (any(bindingType & BufferObjectBinding::VERTEX)) {
         gl.bindVertexArray(nullptr);
     }
@@ -2381,6 +2384,12 @@ void OpenGLDriver::destroyBufferObjectCommon(OpenGLState& gl, Handle<HwBufferObj
     if (UTILS_UNLIKELY(bo->bindingType == BufferObjectBinding::UNIFORM && gl.isES2())) {
         free(bo->gl.buffer);
     } else {
+#if defined(BACKEND_OPENGL_LEVEL_GLES31)
+        if (any(bo->bindingType & BufferObjectBinding::SHADER_STORAGE) &&
+                bo->gl.binding != GL_SHADER_STORAGE_BUFFER) {
+            gl.unbindBuffer(GL_SHADER_STORAGE_BUFFER, bo->gl.id);
+        }
+#endif
         gl.deleteBuffer(bo->gl.id, bo->gl.binding);
     }
     destruct(boh, bo);
@@ -2394,6 +2403,12 @@ void OpenGLDriver::destroyBufferObject(Handle<HwBufferObject> boh) {
         if (bo->asynchronous) {
             // The worker deletes the name, so drop it from the backend cache here.
             if (!(bo->bindingType == BufferObjectBinding::UNIFORM && getBackendState().isES2())) {
+#if defined(BACKEND_OPENGL_LEVEL_GLES31)
+                if (any(bo->bindingType & BufferObjectBinding::SHADER_STORAGE) &&
+                        bo->gl.binding != GL_SHADER_STORAGE_BUFFER) {
+                    getBackendState().unbindBuffer(GL_SHADER_STORAGE_BUFFER, bo->gl.id);
+                }
+#endif
                 getBackendState().unbindBuffer(bo->gl.binding, bo->gl.id);
             }
             getJobQueue()->push([this, boh]() {
