@@ -664,6 +664,15 @@ constexpr bool isValidDescriptorType(uint8_t const value) noexcept {
         case DescriptorType::UNIFORM_BUFFER:
         case DescriptorType::SHADER_STORAGE_BUFFER:
         case DescriptorType::INPUT_ATTACHMENT:
+        case DescriptorType::STORAGE_IMAGE_2D_FLOAT:
+        case DescriptorType::STORAGE_IMAGE_2D_INT:
+        case DescriptorType::STORAGE_IMAGE_2D_UINT:
+        case DescriptorType::STORAGE_IMAGE_2D_ARRAY_FLOAT:
+        case DescriptorType::STORAGE_IMAGE_2D_ARRAY_INT:
+        case DescriptorType::STORAGE_IMAGE_2D_ARRAY_UINT:
+        case DescriptorType::STORAGE_IMAGE_3D_FLOAT:
+        case DescriptorType::STORAGE_IMAGE_3D_INT:
+        case DescriptorType::STORAGE_IMAGE_3D_UINT:
             return true;
     }
     return false;

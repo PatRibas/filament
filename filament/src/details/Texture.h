@@ -55,6 +55,7 @@ public:
     size_t getHeight(size_t level = 0) const noexcept;
     size_t getDepth(size_t level = 0) const noexcept;
     size_t getLevelCount() const noexcept { return mLevelCount; }
+    uint8_t getSampleCount() const noexcept { return mSampleCount; }
     Sampler getTarget() const noexcept { return mTarget; }
     InternalFormat getFormat() const noexcept { return mFormat; }
     Usage getUsage() const noexcept { return mUsage; }
@@ -104,6 +105,10 @@ public:
 
     // Synchronous call to the backend. Returns whether a backend supports a particular format.
     static bool isTextureFormatSupported(FEngine const& engine, InternalFormat format) noexcept;
+
+    // Synchronous call to the backend. Returns whether a backend supports image load/store of a
+    // particular format.
+    static bool isImageFormatSupported(FEngine const& engine, InternalFormat format) noexcept;
 
     // Synchronous call to the backend. Returns whether a backend supports mipmapping of a particular format.
     static bool isTextureFormatMipmappable(FEngine const& engine, InternalFormat format) noexcept;

@@ -546,7 +546,8 @@ void MaterialDefinition::processParameterNames() {
     }
     for (auto const& descriptor :
             programDescriptorBindings[+DescriptorSetBindingPoints::PER_MATERIAL]) {
-        if (descriptor.type == DescriptorType::SHADER_STORAGE_BUFFER) {
+        if (DescriptorSetLayoutDescriptor::isStorageImage(descriptor.type) ||
+                descriptor.type == DescriptorType::SHADER_STORAGE_BUFFER) {
             parameterNames.insert({ descriptor.name.data(), descriptor.name.size() });
         }
     }
@@ -793,12 +794,13 @@ void MaterialDefinition::processDescriptorSets(FEngine& engine) {
     assert_invariant(success);
 
     // Non-OpenGL backends do not need descriptor binding names for shaders, except to resolve
-    // storage buffer parameter names on materials that declare them.
+    // storage buffer and storage image parameter names on materials that declare them.
     bool const needsPerMaterialBindingNames = engine.getBackend() == Backend::OPENGL ||
             std::any_of(this->descriptorSetLayoutDescription.descriptors.begin(),
                     this->descriptorSetLayoutDescription.descriptors.end(),
                     [](DescriptorSetLayoutDescriptor const& d) {
-                        return d.type == DescriptorType::SHADER_STORAGE_BUFFER;
+                        return d.type == DescriptorType::SHADER_STORAGE_BUFFER ||
+                               DescriptorSetLayoutDescriptor::isStorageImage(d.type);
                     });
     if (needsPerMaterialBindingNames) {
         success = mMaterialParser->getDescriptorBindings(&programDescriptorBindings);

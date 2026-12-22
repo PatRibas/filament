@@ -2005,6 +2005,10 @@ bool VulkanDriver::isTextureFormatSupported(TextureFormat format) {
     return info.optimalTilingFeatures != 0;
 }
 
+bool VulkanDriver::isImageFormatSupported(TextureFormat format) {
+    return false;
+}
+
 bool VulkanDriver::isTextureSwizzleSupported() {
     return true;
 }

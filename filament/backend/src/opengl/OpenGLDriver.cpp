@@ -2951,6 +2951,10 @@ bool OpenGLDriver::isTextureFormatSupported(TextureFormat const format) {
     return getInternalFormat(format) != 0;
 }
 
+bool OpenGLDriver::isImageFormatSupported(TextureFormat const format) {
+    return false;
+}
+
 bool OpenGLDriver::isTextureSwizzleSupported() {
 #if defined(__EMSCRIPTEN__)
     // WebGL2 doesn't support texture swizzle

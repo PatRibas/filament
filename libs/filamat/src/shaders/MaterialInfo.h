@@ -81,9 +81,21 @@ struct UTILS_PUBLIC MaterialInfo {
         uint8_t qualifiers = 0;
         filament::backend::ShaderStageFlags stages = filament::backend::ShaderStageFlags::NONE;
     };
+    struct Image {
+        utils::CString name;
+        utils::CString format;
+        filament::backend::DescriptorType descriptorType;
+        filament::backend::descriptor_binding_t binding;
+        uint8_t qualifiers = 0;
+        filament::backend::ShaderStageFlags stages = filament::backend::ShaderStageFlags::NONE;
+    };
 
     using BufferContainer = utils::FixedCapacityVector<Buffer>;
     BufferContainer buffers{ BufferContainer::with_capacity(filament::backend::MAX_SSBO_COUNT) };
+    using ImageContainer = utils::FixedCapacityVector<Image>;
+    ImageContainer images{
+        ImageContainer::with_capacity(filament::backend::MAX_STORAGE_IMAGE_COUNT)
+    };
     filament::backend::DescriptorSetLayout descriptorSetLayout;
     filament::backend::Program::DescriptorBindingsInfo descriptorBindings;
 };

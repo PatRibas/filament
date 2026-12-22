@@ -232,6 +232,21 @@ public:
     }
 
     /**
+     * Set a storage image as the named parameter of a material.
+     *
+     * @param name    Name of the image parameter as defined by Material.
+     * @param texture Non-null texture created with Texture::Usage::STORAGE.
+     */
+    UTILS_NOAPIGEN
+    void setParameter(const char* UTILS_NONNULL name, size_t nameLength,
+            Texture const* UTILS_NONNULL texture);
+
+    /** Inline helper to provide the name as a null-terminated C string. */
+    void setParameter(const char* UTILS_NONNULL name, Texture const* UTILS_NONNULL texture) {
+        setParameter(name, strlen(name), texture);
+    }
+
+    /**
      * Set a shader storage buffer as the named parameter of a material.
      *
      * @param name       Name of the buffer parameter as defined by Material.

@@ -126,6 +126,7 @@ public:
     bool hasParameter(std::string_view name) const noexcept;
 
     bool isSampler(const char* name) const noexcept;
+    bool isStorageImage(std::string_view name) const noexcept;
     bool isStorageBuffer(std::string_view name) const noexcept;
 
     BufferInterfaceBlock::FieldInfo const* reflect(std::string_view name) const noexcept;
@@ -199,6 +200,7 @@ public:
 
     backend::descriptor_binding_t getSamplerBinding(
             std::string_view const& name) const;
+    backend::descriptor_binding_t getImageBinding(std::string_view name) const;
     backend::descriptor_binding_t getBufferBinding(std::string_view name) const;
 
     const char* getParameterTransformName(std::string_view samplerName) const noexcept;

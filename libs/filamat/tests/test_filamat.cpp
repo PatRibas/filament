@@ -2124,6 +2124,125 @@ TEST_F(MaterialCompiler, SurfaceMaterialWithSsboOpenGL) {
     EXPECT_TRUE(result.isValid());
 }
 
+static void expectComputeImageGlsl(JobSystem& jobSystem, const char* name, const char* format,
+        uint8_t qualifiers, const char* computeCode, const char* expectedDecl,
+        bool addOutputImage = false) {
+    MaterialBuilder builder;
+    builder.name(name);
+    builder.materialDomain(MaterialBuilder::MaterialDomain::COMPUTE);
+    builder.image(addOutputImage ? "inImg" : "img", format, qualifiers);
+    if (addOutputImage) {
+        builder.image("outImg", format, uint8_t(filament::BufferInterfaceBlock::Qualifier::WRITEONLY));
+    }
+    builder.material(computeCode);
+
+    MaterialBuilder::PropertyList allProperties{ false };
+    std::string const glsl = builder.peek(ShaderStage::COMPUTE,
+            {
+                ShaderModel::DESKTOP,
+                MaterialBuilder::TargetApi::OPENGL,
+                MaterialBuilder::TargetLanguage::GLSL,
+                FeatureLevel::FEATURE_LEVEL_3,
+            },
+            allProperties);
+    EXPECT_NE(glsl.find(expectedDecl), std::string::npos);
+
+    const Package result = builder.build(jobSystem);
+    EXPECT_TRUE(result.isValid());
+}
+
+static constexpr const char* kReadWriteImageComputeCode = R"(
+    void compute() {
+        ivec2 coord = ivec2(getGlobalInvocationID().xy);
+        vec4 v = imageLoad(img, coord);
+        imageStore(img, coord, v + vec4(1.0));
+    }
+)";
+
+TEST_F(MaterialCompiler, ComputeMaterialImageQualifierDefault) {
+    expectComputeImageGlsl(*jobSystem, "ComputeImageDefault", "r32f", 0,
+            kReadWriteImageComputeCode, "r32f) uniform image2D img;");
+}
+
+TEST_F(MaterialCompiler, ComputeMaterialImageQualifierCoherent) {
+    using Qualifier = filament::BufferInterfaceBlock::Qualifier;
+    expectComputeImageGlsl(*jobSystem, "ComputeImageCoherent", "r32f", uint8_t(Qualifier::COHERENT),
+            kReadWriteImageComputeCode, "r32f) uniform coherent image2D img;");
+}
+
+TEST_F(MaterialCompiler, ComputeMaterialImageQualifierWriteonly) {
+    using Qualifier = filament::BufferInterfaceBlock::Qualifier;
+    expectComputeImageGlsl(*jobSystem, "ComputeImageWriteonly", "rgba8", uint8_t(Qualifier::WRITEONLY),
+            R"(
+                void compute() {
+                    ivec2 coord = ivec2(getGlobalInvocationID().xy);
+                    imageStore(img, coord, vec4(1.0));
+                }
+            )",
+            "rgba8) uniform writeonly image2D img;");
+}
+
+TEST_F(MaterialCompiler, ComputeMaterialImageQualifierReadonly) {
+    using Qualifier = filament::BufferInterfaceBlock::Qualifier;
+    expectComputeImageGlsl(*jobSystem, "ComputeImageReadonly", "rgba8", uint8_t(Qualifier::READONLY),
+            R"(
+                void compute() {
+                    ivec2 coord = ivec2(getGlobalInvocationID().xy);
+                    vec4 v = imageLoad(inImg, coord);
+                    imageStore(outImg, coord, v);
+                }
+            )",
+            "rgba8) uniform readonly image2D inImg;", /*addOutputImage=*/true);
+}
+
+TEST_F(MaterialCompiler, ComputeMaterialImageQualifierVolatile) {
+    using Qualifier = filament::BufferInterfaceBlock::Qualifier;
+    expectComputeImageGlsl(*jobSystem, "ComputeImageVolatile", "r32f", uint8_t(Qualifier::VOLATILE),
+            kReadWriteImageComputeCode, "r32f) uniform volatile image2D img;");
+}
+
+TEST_F(MaterialCompiler, ComputeMaterialImageQualifierRestrict) {
+    using Qualifier = filament::BufferInterfaceBlock::Qualifier;
+    expectComputeImageGlsl(*jobSystem, "ComputeImageRestrict", "r32f", uint8_t(Qualifier::RESTRICT),
+            kReadWriteImageComputeCode, "r32f) uniform restrict image2D img;");
+}
+
+TEST_F(MaterialCompiler, ComputeMaterialImageTypes2DArray3D) {
+    using Qualifier = filament::BufferInterfaceBlock::Qualifier;
+    using SamplerType = MaterialBuilder::SamplerType;
+    const std::string computeCode(R"(
+        void compute() {
+            ivec3 coord = ivec3(getGlobalInvocationID().xyz);
+            imageStore(img2dArray, coord, vec4(1.0));
+            imageStore(img3d, coord, ivec4(2));
+        }
+    )");
+
+    MaterialBuilder builder;
+    builder.name("ComputeImageTypes");
+    builder.materialDomain(MaterialBuilder::MaterialDomain::COMPUTE);
+    builder.image("img2dArray", "rgba8", uint8_t(Qualifier::WRITEONLY),
+            SamplerType::SAMPLER_2D_ARRAY);
+    builder.image("img3d", "rgba8i", uint8_t(Qualifier::WRITEONLY),
+            SamplerType::SAMPLER_3D);
+    builder.material(computeCode.c_str());
+
+    MaterialBuilder::PropertyList allProperties{ false };
+    std::string const glsl = builder.peek(ShaderStage::COMPUTE,
+            {
+                ShaderModel::DESKTOP,
+                MaterialBuilder::TargetApi::OPENGL,
+                MaterialBuilder::TargetLanguage::GLSL,
+                FeatureLevel::FEATURE_LEVEL_3,
+            },
+            allProperties);
+    EXPECT_NE(glsl.find("rgba8) uniform writeonly image2DArray img2dArray;"), std::string::npos);
+    EXPECT_NE(glsl.find("rgba8i) uniform writeonly iimage3D img3d;"), std::string::npos);
+
+    const Package result = builder.build(*jobSystem);
+    EXPECT_TRUE(result.isValid());
+}
+
 TEST_F(MaterialCompiler, SharedSsboMultiStageAndUnoptimizedEssl) {
     // Surface material sharing a standard GLSL SSBO struct (with explicit precision qualifiers so
     // vertex and mobile fragment stages agree) across vertex and fragment stages, plus a
@@ -2435,6 +2554,328 @@ TEST_F(MaterialCompiler, InvalidSsboDeclarationsFailToCompile) {
             void material(inout MaterialInputs m) { prepareMaterial(m); }
         )");
         EXPECT_FALSE(builder.build(*jobSystem).isValid());
+    }
+}
+
+TEST_F(MaterialCompiler, SurfaceAndPostProcessStorageImagesCompileAcrossAllPlatformsAndApis) {
+    using Qualifier = filament::BufferInterfaceBlock::Qualifier;
+
+    const std::string surfaceVertexCode(R"(
+        void materialVertex(inout MaterialVertexInputs material) {
+            ivec2 coord = ivec2(getInstanceIndex(), 0);
+            float offset = imageLoad(vertexLookup, coord).x;
+            vec4 tint = imageLoad(sharedPalette, coord);
+            material.worldPosition.xyz += tint.xyz * offset;
+        }
+    )");
+    const std::string surfaceFragmentCode(R"(
+        void material(inout MaterialInputs material) {
+            prepareMaterial(material);
+            ivec2 coord = ivec2(0, 0);
+            vec4 c = imageLoad(sharedPalette, coord);
+            uint prev = imageLoad(fragmentRwCounter, coord).x;
+            imageStore(fragmentRwCounter, coord, uvec4(prev + 1u, 0u, 0u, 0u));
+            imageStore(fragmentOutput, coord, c);
+            material.baseColor = c;
+        }
+    )");
+
+    // 1. Verify stage-filtered declarations, ESSL default image precisions, deterministic OpenGL
+    // image unit bindings across vertex + fragment stages, and WebGPU vertex readonly coercion.
+    {
+        MaterialBuilder builder;
+        builder.name("SurfaceStorageImagesCodegen");
+        builder.platform(MaterialBuilderBase::Platform::ALL);
+        builder.targetApi(MaterialBuilderBase::TargetApi::ALL);
+        builder.featureLevel(FeatureLevel::FEATURE_LEVEL_2);
+        builder.instanced(true);
+        builder.image("vertexLookup", "r32f", uint8_t(Qualifier::READONLY),
+                MaterialBuilder::SamplerType::SAMPLER_2D, ShaderStageFlags::VERTEX);
+        builder.image("sharedPalette", "rgba8", uint8_t(Qualifier::READONLY),
+                MaterialBuilder::SamplerType::SAMPLER_2D,
+                ShaderStageFlags::VERTEX | ShaderStageFlags::FRAGMENT);
+        builder.image("fragmentOutput", "rgba8", uint8_t(Qualifier::WRITEONLY),
+                MaterialBuilder::SamplerType::SAMPLER_2D, ShaderStageFlags::FRAGMENT);
+        builder.image("fragmentRwCounter", "r32ui", 0,
+                MaterialBuilder::SamplerType::SAMPLER_2D, ShaderStageFlags::FRAGMENT);
+        builder.materialVertex(surfaceVertexCode.c_str());
+        builder.material(surfaceFragmentCode.c_str());
+
+        MaterialBuilder::PropertyList allProperties{ false };
+        std::string const mobileVs = builder.peek(ShaderStage::VERTEX,
+                {
+                    ShaderModel::MOBILE,
+                    MaterialBuilder::TargetApi::OPENGL,
+                    MaterialBuilder::TargetLanguage::GLSL,
+                    FeatureLevel::FEATURE_LEVEL_2,
+                },
+                allProperties);
+        std::string const mobileFs = builder.peek(ShaderStage::FRAGMENT,
+                {
+                    ShaderModel::MOBILE,
+                    MaterialBuilder::TargetApi::OPENGL,
+                    MaterialBuilder::TargetLanguage::GLSL,
+                    FeatureLevel::FEATURE_LEVEL_2,
+                },
+                allProperties);
+
+        EXPECT_NE(mobileVs.find("precision highp image2D;"), std::string::npos);
+        EXPECT_NE(mobileVs.find("layout(binding = 0, r32f) uniform readonly image2D vertexLookup;"),
+                std::string::npos);
+        EXPECT_NE(mobileVs.find("layout(binding = 1, rgba8) uniform readonly image2D sharedPalette;"),
+                std::string::npos);
+        EXPECT_EQ(mobileVs.find("fragmentOutput"), std::string::npos);
+        EXPECT_EQ(mobileVs.find("fragmentRwCounter"), std::string::npos);
+
+        EXPECT_NE(mobileFs.find("precision highp image2D;"), std::string::npos);
+        EXPECT_NE(mobileFs.find("precision highp uimage2D;"), std::string::npos);
+        EXPECT_EQ(mobileFs.find("vertexLookup"), std::string::npos);
+        EXPECT_NE(mobileFs.find("layout(binding = 1, rgba8) uniform readonly image2D sharedPalette;"),
+                std::string::npos);
+        EXPECT_NE(mobileFs.find("layout(binding = 2, rgba8) uniform writeonly image2D fragmentOutput;"),
+                std::string::npos);
+        EXPECT_NE(mobileFs.find("layout(binding = 3, r32ui) uniform uimage2D fragmentRwCounter;"),
+                std::string::npos);
+
+        EXPECT_TRUE(builder.build(*jobSystem).isValid());
+    }
+
+    // 2. Verify unoptimized OpenGL (ESSL 3.10 + GLSL 4.50) compilation for surface storage images.
+    {
+        MaterialBuilder builder;
+        builder.name("SurfaceStorageImagesUnoptOpenGL");
+        builder.platform(MaterialBuilderBase::Platform::ALL);
+        builder.targetApi(MaterialBuilderBase::TargetApi::OPENGL);
+        builder.optimization(MaterialBuilderBase::Optimization::NONE);
+        builder.featureLevel(FeatureLevel::FEATURE_LEVEL_2);
+        builder.instanced(true);
+        builder.image("vertexLookup", "r32f", uint8_t(Qualifier::READONLY),
+                MaterialBuilder::SamplerType::SAMPLER_2D, ShaderStageFlags::VERTEX);
+        builder.image("sharedPalette", "rgba8", uint8_t(Qualifier::READONLY),
+                MaterialBuilder::SamplerType::SAMPLER_2D,
+                ShaderStageFlags::VERTEX | ShaderStageFlags::FRAGMENT);
+        builder.image("fragmentOutput", "rgba8", uint8_t(Qualifier::WRITEONLY),
+                MaterialBuilder::SamplerType::SAMPLER_2D, ShaderStageFlags::FRAGMENT);
+        builder.image("fragmentRwCounter", "r32ui", 0,
+                MaterialBuilder::SamplerType::SAMPLER_2D, ShaderStageFlags::FRAGMENT);
+        builder.materialVertex(surfaceVertexCode.c_str());
+        builder.material(surfaceFragmentCode.c_str());
+        EXPECT_TRUE(builder.build(*jobSystem).isValid());
+    }
+
+    // 3. Verify WebGPU forces readonly on vertex-visible unqualified storage images across stages.
+    {
+        MaterialBuilder builder;
+        builder.name("WebGpuVertexStorageImageForcedReadonly");
+        builder.platform(MaterialBuilderBase::Platform::ALL);
+        builder.targetApi(MaterialBuilderBase::TargetApi::ALL);
+        builder.featureLevel(FeatureLevel::FEATURE_LEVEL_2);
+        builder.image("sharedImg", "r32f", 0, MaterialBuilder::SamplerType::SAMPLER_2D,
+                ShaderStageFlags::VERTEX | ShaderStageFlags::FRAGMENT);
+        builder.materialVertex(R"(
+            void materialVertex(inout MaterialVertexInputs material) {
+                material.worldPosition.x += imageLoad(sharedImg, ivec2(0, 0)).x;
+            }
+        )");
+        builder.material(R"(
+            void material(inout MaterialInputs material) {
+                prepareMaterial(material);
+                material.baseColor = imageLoad(sharedImg, ivec2(0, 0));
+            }
+        )");
+
+        MaterialBuilder::PropertyList allProperties{ false };
+        std::string const wgslInputVs = builder.peek(ShaderStage::VERTEX,
+                {
+                    ShaderModel::DESKTOP,
+                    MaterialBuilder::TargetApi::WEBGPU,
+                    MaterialBuilder::TargetLanguage::SPIRV,
+                    FeatureLevel::FEATURE_LEVEL_2,
+                },
+                allProperties);
+        std::string const wgslInputFs = builder.peek(ShaderStage::FRAGMENT,
+                {
+                    ShaderModel::DESKTOP,
+                    MaterialBuilder::TargetApi::WEBGPU,
+                    MaterialBuilder::TargetLanguage::SPIRV,
+                    FeatureLevel::FEATURE_LEVEL_2,
+                },
+                allProperties);
+        EXPECT_NE(wgslInputVs.find("uniform readonly image2D sharedImg;"), std::string::npos);
+        EXPECT_NE(wgslInputFs.find("uniform readonly image2D sharedImg;"), std::string::npos);
+        EXPECT_TRUE(builder.build(*jobSystem).isValid());
+    }
+
+    // 4. Verify post-process materials support storage images across all platforms and APIs.
+    {
+        MaterialBuilder builder;
+        builder.name("PostProcessStorageImagesAllApis");
+        builder.materialDomain(MaterialBuilder::MaterialDomain::POST_PROCESS);
+        builder.platform(MaterialBuilderBase::Platform::ALL);
+        builder.targetApi(MaterialBuilderBase::TargetApi::ALL);
+        builder.featureLevel(FeatureLevel::FEATURE_LEVEL_2);
+        builder.output(MaterialBuilder::VariableQualifier::OUT,
+                MaterialBuilder::OutputTarget::COLOR, MaterialBuilder::Precision::DEFAULT,
+                MaterialBuilder::OutputType::FLOAT4, "color");
+        builder.image("lutImg", "rgba8", uint8_t(Qualifier::READONLY),
+                MaterialBuilder::SamplerType::SAMPLER_2D,
+                ShaderStageFlags::VERTEX | ShaderStageFlags::FRAGMENT);
+        builder.image("historyOut", "rgba8", uint8_t(Qualifier::WRITEONLY),
+                MaterialBuilder::SamplerType::SAMPLER_2D, ShaderStageFlags::FRAGMENT);
+        builder.materialVertex(R"(
+            void postProcessVertex(inout PostProcessVertexInputs postProcess) {
+                vec4 v = imageLoad(lutImg, ivec2(0, 0));
+                postProcess.position.xy += v.xy * 0.0;
+            }
+        )");
+        builder.material(R"(
+            void postProcess(inout PostProcessInputs postProcess) {
+                vec4 c = imageLoad(lutImg, ivec2(0, 0));
+                imageStore(historyOut, ivec2(0, 0), c);
+                postProcess.color = c;
+            }
+        )");
+        EXPECT_TRUE(builder.build(*jobSystem).isValid());
+    }
+}
+
+TEST_F(MaterialCompiler, StorageImageFeatureLevelAndStageRestrictions) {
+    using Qualifier = filament::BufferInterfaceBlock::Qualifier;
+
+    // 1. Storage images at FEATURE_LEVEL_1 (and FEATURE_LEVEL_0) must fail across all domains.
+    {
+        MaterialBuilder builder;
+        builder.name("SurfaceStorageImageFeatureLevel1Rejected");
+        builder.targetApi(MaterialBuilderBase::TargetApi::VULKAN);
+        builder.featureLevel(FeatureLevel::FEATURE_LEVEL_1);
+        builder.image("outImg", "rgba8", uint8_t(Qualifier::WRITEONLY),
+                MaterialBuilder::SamplerType::SAMPLER_2D, ShaderStageFlags::FRAGMENT);
+        builder.material(R"(
+            void material(inout MaterialInputs m) {
+                prepareMaterial(m);
+                imageStore(outImg, ivec2(0, 0), vec4(1.0));
+            }
+        )");
+        EXPECT_FALSE(builder.build(*jobSystem).isValid());
+    }
+    {
+        MaterialBuilder builder;
+        builder.name("SurfaceStorageImageFeatureLevel0Rejected");
+        builder.platform(MaterialBuilderBase::Platform::MOBILE);
+        builder.targetApi(MaterialBuilderBase::TargetApi::OPENGL);
+        builder.shading(MaterialBuilder::Shading::UNLIT);
+        builder.featureLevel(FeatureLevel::FEATURE_LEVEL_0);
+        builder.image("outImg", "rgba8", uint8_t(Qualifier::WRITEONLY),
+                MaterialBuilder::SamplerType::SAMPLER_2D, ShaderStageFlags::FRAGMENT);
+        builder.material("void material(inout MaterialInputs m) { prepareMaterial(m); }");
+        EXPECT_FALSE(builder.build(*jobSystem).isValid());
+    }
+    {
+        MaterialBuilder builder;
+        builder.name("ComputeStorageImageFeatureLevel1Rejected");
+        builder.materialDomain(MaterialBuilder::MaterialDomain::COMPUTE);
+        builder.targetApi(MaterialBuilderBase::TargetApi::VULKAN);
+        builder.featureLevel(FeatureLevel::FEATURE_LEVEL_1);
+        builder.image("outImg", "rgba8", uint8_t(Qualifier::WRITEONLY));
+        builder.material("void compute() {}");
+        EXPECT_FALSE(builder.build(*jobSystem).isValid());
+    }
+
+    // 2. Surface and post-process materials omitting `stages` on `image(...)` must fail.
+    {
+        MaterialBuilder builder;
+        builder.name("SurfaceStorageImageMissingStagesRejected");
+        builder.targetApi(MaterialBuilderBase::TargetApi::VULKAN);
+        builder.featureLevel(FeatureLevel::FEATURE_LEVEL_2);
+        builder.image("outImg", "rgba8", uint8_t(Qualifier::WRITEONLY));
+        builder.material("void material(inout MaterialInputs m) { prepareMaterial(m); }");
+        EXPECT_FALSE(builder.build(*jobSystem).isValid());
+    }
+    {
+        MaterialBuilder builder;
+        builder.name("PostProcessStorageImageMissingStagesRejected");
+        builder.materialDomain(MaterialBuilder::MaterialDomain::POST_PROCESS);
+        builder.targetApi(MaterialBuilderBase::TargetApi::VULKAN);
+        builder.featureLevel(FeatureLevel::FEATURE_LEVEL_2);
+        builder.image("outImg", "rgba8", uint8_t(Qualifier::WRITEONLY));
+        builder.material("void postProcess(inout PostProcessInputs p) {}");
+        EXPECT_FALSE(builder.build(*jobSystem).isValid());
+    }
+
+    // 3. Domain/stage mismatches (COMPUTE stage in surface, or graphics stage in compute) must fail.
+    {
+        MaterialBuilder builder;
+        builder.name("SurfaceStorageImageComputeStageRejected");
+        builder.targetApi(MaterialBuilderBase::TargetApi::VULKAN);
+        builder.featureLevel(FeatureLevel::FEATURE_LEVEL_2);
+        builder.image("outImg", "rgba8", uint8_t(Qualifier::WRITEONLY),
+                MaterialBuilder::SamplerType::SAMPLER_2D, ShaderStageFlags::COMPUTE);
+        builder.material("void material(inout MaterialInputs m) { prepareMaterial(m); }");
+        EXPECT_FALSE(builder.build(*jobSystem).isValid());
+    }
+    {
+        MaterialBuilder builder;
+        builder.name("ComputeStorageImageFragmentStageRejected");
+        builder.materialDomain(MaterialBuilder::MaterialDomain::COMPUTE);
+        builder.targetApi(MaterialBuilderBase::TargetApi::VULKAN);
+        builder.featureLevel(FeatureLevel::FEATURE_LEVEL_2);
+        builder.image("outImg", "rgba8", uint8_t(Qualifier::WRITEONLY),
+                MaterialBuilder::SamplerType::SAMPLER_2D, ShaderStageFlags::FRAGMENT);
+        builder.material("void compute() {}");
+        EXPECT_FALSE(builder.build(*jobSystem).isValid());
+    }
+
+    // 4. Referencing a fragment-only storage image in the vertex shader must fail compilation.
+    {
+        MaterialBuilder builder;
+        builder.name("FragmentOnlyStorageImageUsedInVertexRejected");
+        builder.targetApi(MaterialBuilderBase::TargetApi::VULKAN);
+        builder.featureLevel(FeatureLevel::FEATURE_LEVEL_2);
+        builder.image("fragOnlyImg", "r32f", uint8_t(Qualifier::READONLY),
+                MaterialBuilder::SamplerType::SAMPLER_2D, ShaderStageFlags::FRAGMENT);
+        builder.materialVertex(R"(
+            void materialVertex(inout MaterialVertexInputs m) {
+                m.worldPosition.x += imageLoad(fragOnlyImg, ivec2(0, 0)).x;
+            }
+        )");
+        builder.material("void material(inout MaterialInputs m) { prepareMaterial(m); }");
+        EXPECT_FALSE(builder.build(*jobSystem).isValid());
+    }
+
+    // 5. Unqualified (read_write) non-r32* storage image on a surface material requires FL3.
+    {
+        MaterialBuilder builder;
+        builder.name("SurfaceRwNonR32AtFl2Rejected");
+        builder.platform(MaterialBuilderBase::Platform::DESKTOP);
+        builder.targetApi(MaterialBuilderBase::TargetApi::VULKAN);
+        builder.featureLevel(FeatureLevel::FEATURE_LEVEL_2);
+        builder.image("rwRgba8", "rgba8", 0, MaterialBuilder::SamplerType::SAMPLER_2D,
+                ShaderStageFlags::FRAGMENT);
+        builder.material(R"(
+            void material(inout MaterialInputs m) {
+                prepareMaterial(m);
+                vec4 v = imageLoad(rwRgba8, ivec2(0, 0));
+                imageStore(rwRgba8, ivec2(0, 0), v);
+            }
+        )");
+        EXPECT_FALSE(builder.build(*jobSystem).isValid());
+    }
+    {
+        MaterialBuilder builder;
+        builder.name("SurfaceRwNonR32AtFl3Allowed");
+        builder.platform(MaterialBuilderBase::Platform::DESKTOP);
+        builder.targetApi(MaterialBuilderBase::TargetApi::VULKAN);
+        builder.featureLevel(FeatureLevel::FEATURE_LEVEL_3);
+        builder.image("rwRgba8", "rgba8", 0, MaterialBuilder::SamplerType::SAMPLER_2D,
+                ShaderStageFlags::FRAGMENT);
+        builder.material(R"(
+            void material(inout MaterialInputs m) {
+                prepareMaterial(m);
+                vec4 v = imageLoad(rwRgba8, ivec2(0, 0));
+                imageStore(rwRgba8, ivec2(0, 0), v);
+            }
+        )");
+        EXPECT_TRUE(builder.build(*jobSystem).isValid());
     }
 }
 

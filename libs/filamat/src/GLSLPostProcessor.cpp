@@ -448,6 +448,7 @@ void GLSLPostProcessor::spirvToMsl(const SpirvBlob* spirv, std::string* outMsl,
     }
 
     mslOptions.argument_buffers = true;
+    mslOptions.argument_buffers_tier = CompilerMSL::Options::ArgumentBuffersTier::Tier2;
     mslOptions.ios_support_base_vertex_instance = true;
     mslOptions.dynamic_offsets_buffer_index = 25;
 
@@ -602,6 +603,41 @@ void GLSLPostProcessor::spirvToMsl(const SpirvBlob* spirv, std::string* outMsl,
                             .sampler(info.binding * 2 + 1, samplerName);
                     break;
                 }
+                case DescriptorType::STORAGE_IMAGE_2D_FLOAT:
+                case DescriptorType::STORAGE_IMAGE_2D_INT:
+                case DescriptorType::STORAGE_IMAGE_2D_UINT:
+                case DescriptorType::STORAGE_IMAGE_2D_ARRAY_FLOAT:
+                case DescriptorType::STORAGE_IMAGE_2D_ARRAY_INT:
+                case DescriptorType::STORAGE_IMAGE_2D_ARRAY_UINT:
+                case DescriptorType::STORAGE_IMAGE_3D_FLOAT:
+                case DescriptorType::STORAGE_IMAGE_3D_INT:
+                case DescriptorType::STORAGE_IMAGE_3D_UINT: {
+                    std::string imageName = name.c_str();
+                    auto access = any(info.flags & DescriptorFlags::READ_ONLY)
+                            ? MetalArgumentBuffer::Access::READ
+                            : (any(info.flags & DescriptorFlags::WRITE_ONLY)
+                                      ? MetalArgumentBuffer::Access::WRITE
+                                      : MetalArgumentBuffer::Access::READ_WRITE);
+                    for (const auto& res : resources.storage_images) {
+                        if (mslCompiler.get_decoration(res.id, spv::DecorationDescriptorSet) == setIndex &&
+                                mslCompiler.get_decoration(res.id, spv::DecorationBinding) == info.binding) {
+                            const std::string& varName = mslCompiler.get_name(res.id);
+                            if (!varName.empty()) {
+                                imageName = varName;
+                            }
+                            if (mslCompiler.has_decoration(res.id, spv::DecorationNonWritable)) {
+                                access = MetalArgumentBuffer::Access::READ;
+                            } else if (mslCompiler.has_decoration(res.id, spv::DecorationNonReadable)) {
+                                access = MetalArgumentBuffer::Access::WRITE;
+                            } else {
+                                access = MetalArgumentBuffer::Access::READ_WRITE;
+                            }
+                            break;
+                        }
+                    }
+                    argBufferBuilder.image(info.binding * 2 + 0, imageName, info.type, access);
+                    break;
+                }
             }
         }
         argumentBuffers.push_back(argBufferBuilder.build());
@@ -656,6 +692,8 @@ bool GLSLPostProcessor::spirvToWgsl(SpirvBlob* spirv, std::string* outWsl,
     // webgpu immediates are push constants
     writerOptions.allowed_features.features.insert(
             ::tint::wgsl::LanguageFeature::kImmediateAddressSpace);
+    writerOptions.allowed_features.features.insert(
+            ::tint::wgsl::LanguageFeature::kReadonlyAndReadwriteStorageTextures);
 
     auto dumpSpirv = [spirv]() {
         spv_context context = spvContextCreate(SPV_ENV_VULKAN_1_1_SPIRV_1_4);

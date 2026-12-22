@@ -393,6 +393,52 @@ MaterialBuilder& MaterialBuilder::buffer(
     return *this;
 }
 
+bool MaterialBuilder::isValidImageFormat(std::string_view const format) noexcept {
+    static constexpr std::string_view kValidFormats[] = {
+        "rgba32f", "rgba16f", "rg32f", "rg16f", "r11f_g11f_b10f", "r32f", "r16f",
+        "rgba16", "rgb10_a2", "rgba8", "rg16", "rg8", "r16", "r8",
+        "rgba16_snorm", "rgba8_snorm", "rg16_snorm", "rg8_snorm", "r16_snorm", "r8_snorm",
+        "rgba32i", "rgba16i", "rgba8i", "rg32i", "rg16i", "rg8i", "r32i", "r16i", "r8i",
+        "rgba32ui", "rgba16ui", "rgba8ui", "rg32ui", "rg16ui", "rgb10_a2ui", "rg8ui",
+        "r32ui", "r16ui", "r8ui",
+    };
+    return std::find(std::begin(kValidFormats), std::end(kValidFormats), format) !=
+            std::end(kValidFormats);
+}
+
+MaterialBuilder& MaterialBuilder::image(const char* name, const char* format,
+        uint8_t qualifiers, SamplerType type, std::optional<ShaderStageFlags> const stages) {
+    FILAMENT_CHECK_PRECONDITION(name && isValidGlslIdentifier(name))
+            << "Storage image name must be a non-empty GLSL identifier.";
+    FILAMENT_CHECK_PRECONDITION(!stages.has_value() || stages.value() != ShaderStageFlags::NONE)
+            << "Storage image stages must not be empty.";
+    for (auto const& existing : mImages) {
+        FILAMENT_CHECK_PRECONDITION(existing.name != name)
+                << "Duplicate storage image name \"" << name << "\".";
+    }
+    FILAMENT_CHECK_PRECONDITION(format && *format && isValidImageFormat(format))
+            << "Invalid GLSL storage image format qualifier.";
+    FILAMENT_CHECK_PRECONDITION(
+            type == SamplerType::SAMPLER_2D ||
+            type == SamplerType::SAMPLER_2D_ARRAY ||
+            type == SamplerType::SAMPLER_3D)
+            << "Storage images only support 2D, 2D_ARRAY, and 3D texture types.";
+    FILAMENT_CHECK_PRECONDITION(
+            !((qualifiers & uint8_t(BufferInterfaceBlock::Qualifier::READONLY)) &&
+              (qualifiers & uint8_t(BufferInterfaceBlock::Qualifier::WRITEONLY))))
+            << "Storage image cannot be both readonly and writeonly.";
+    FILAMENT_CHECK_POSTCONDITION(mImages.size() < MAX_IMAGES_COUNT)
+            << "Too many storage images";
+    mImages.push_back({
+        .name = CString(name),
+        .format = CString(format),
+        .qualifiers = qualifiers,
+        .type = type,
+        .declaredStages = stages,
+    });
+    return *this;
+}
+
 MaterialBuilder& MaterialBuilder::subpass(SubpassType subpassType, SamplerFormat format,
         ParameterPrecision precision, const char* name) {
     FILAMENT_CHECK_PRECONDITION(format == SamplerFormat::FLOAT)
@@ -746,7 +792,7 @@ void MaterialBuilder::prepareToBuild(MaterialInfo& info) noexcept {
 
     mResourceValidationFailed = false;
     std::unordered_set<std::string_view> seenParamNames;
-    seenParamNames.reserve(mParameters.size() + mSubpassCount + mBuffers.size());
+    seenParamNames.reserve(mParameters.size() + mSubpassCount + mBuffers.size() + mImages.size());
     for (auto const& param : mParameters) {
         seenParamNames.emplace(param.name.data(), param.name.size());
     }
@@ -770,6 +816,22 @@ void MaterialBuilder::prepareToBuild(MaterialInfo& info) noexcept {
                     buf.declaredStages, buf.stages)) {
             mResourceValidationFailed = true;
             break;
+        }
+    }
+
+    if (!mResourceValidationFailed) {
+        for (auto& image : mImages) {
+            if (!seenParamNames.emplace(image.name.data(), image.name.size()).second) {
+                LOG(ERROR) << "Error: storage image \"" << image.name.c_str()
+                           << "\" collides with another parameter on this material.";
+                mResourceValidationFailed = true;
+                break;
+            }
+            if (!validateResourceStages(isComputeMaterial, "storage image", image.name.c_str(),
+                        image.declaredStages, image.stages)) {
+                mResourceValidationFailed = true;
+                break;
+            }
         }
     }
 
@@ -854,6 +916,32 @@ void MaterialBuilder::prepareToBuild(MaterialInfo& info) noexcept {
         });
     }
 
+    for (auto const& image : mImages) {
+        FILAMENT_CHECK_PRECONDITION(binding < MAX_DESCRIPTOR_COUNT)
+                << "Too many descriptors in PER_MATERIAL set.";
+        std::string_view const format{ image.format.data(), image.format.size() };
+        int const scalarIdx = format.ends_with("ui") ? 2 : (format.ends_with("i") ? 1 : 0);
+        int dimIdx = 0;
+        switch (image.type) {
+            case SamplerType::SAMPLER_2D:       dimIdx = 0; break;
+            case SamplerType::SAMPLER_2D_ARRAY: dimIdx = 1; break;
+            case SamplerType::SAMPLER_3D:       dimIdx = 2; break;
+            default:
+                assert_invariant(false);
+                break;
+        }
+        auto const descriptorType = DescriptorType(
+                int(DescriptorType::STORAGE_IMAGE_2D_FLOAT) + dimIdx * 3 + scalarIdx);
+        info.images.emplace_back(MaterialInfo::Image{
+            .name = image.name,
+            .format = image.format,
+            .descriptorType = descriptorType,
+            .binding = descriptor_binding_t(binding++),
+            .qualifiers = image.qualifiers,
+            .stages = image.stages,
+        });
+    }
+
     if (mSpecularAntiAliasing) {
         ibb.add({
                 { "_specularAntiAliasingVariance",  0, UniformType::FLOAT },
@@ -879,7 +967,7 @@ void MaterialBuilder::prepareToBuild(MaterialInfo& info) noexcept {
 
     info.descriptorSetLayout.descriptors =
             FixedCapacityVector<DescriptorSetLayoutDescriptor>::with_capacity(
-                    1 + info.sib.getSize() + info.buffers.size());
+                    1 + info.sib.getSize() + info.buffers.size() + info.images.size());
     info.descriptorBindings = Program::DescriptorBindingsInfo::with_capacity(
             info.descriptorSetLayout.descriptors.capacity());
 
@@ -928,6 +1016,22 @@ void MaterialBuilder::prepareToBuild(MaterialInfo& info) noexcept {
             DescriptorType::SHADER_STORAGE_BUFFER,
             buffer.binding,
         });
+    }
+    for (auto const& image : info.images) {
+        DescriptorFlags flags = DescriptorFlags::NONE;
+        if (image.qualifiers & uint8_t(BufferInterfaceBlock::Qualifier::READONLY)) {
+            flags |= DescriptorFlags::READ_ONLY;
+        }
+        if (image.qualifiers & uint8_t(BufferInterfaceBlock::Qualifier::WRITEONLY)) {
+            flags |= DescriptorFlags::WRITE_ONLY;
+        }
+        info.descriptorSetLayout.descriptors.push_back({
+            .type = image.descriptorType,
+            .stageFlags = image.stages,
+            .binding = image.binding,
+            .flags = flags,
+        });
+        info.descriptorBindings.push_back({ image.name, image.descriptorType, image.binding });
     }
 
     info.isLit = isLit();
@@ -1786,6 +1890,31 @@ bool MaterialBuilder::checkMaterialLevelFeatures(MaterialInfo const& info) const
                    << " (" << maxSsboCount << " total, " << ssboUsedByFilamentCount
                    << " reserved for Filament).";
             return false;
+        }
+    }
+
+    if (!info.images.empty()) {
+        if (info.featureLevel < FeatureLevel::FEATURE_LEVEL_2) {
+            LOG(ERROR) << "Error: material \"" << mMaterialName.c_str()
+                   << "\" has feature level " << +info.featureLevel
+                   << " and uses storage images, which require feature level 2 or higher.";
+            return false;
+        }
+        for (auto const& image : info.images) {
+            std::string_view const fmt{ image.format.data(), image.format.size() };
+            constexpr uint8_t kAccessMask =
+                    uint8_t(BufferInterfaceBlock::Qualifier::READONLY) |
+                    uint8_t(BufferInterfaceBlock::Qualifier::WRITEONLY);
+            bool const isReadWrite = (image.qualifiers & kAccessMask) == 0;
+            bool const isR32 = (fmt == "r32f" || fmt == "r32i" || fmt == "r32ui");
+            if (isReadWrite && !isR32 && info.featureLevel < FeatureLevel::FEATURE_LEVEL_3) {
+                LOG(ERROR) << "Error: material \"" << mMaterialName.c_str()
+                       << "\" has feature level " << +info.featureLevel
+                       << " and uses unqualified (read_write) storage image \""
+                       << image.name.c_str() << "\" with format \"" << image.format.c_str()
+                       << "\", which requires feature level 3 or 'readonly'/'writeonly'.";
+                return false;
+            }
         }
     }
 

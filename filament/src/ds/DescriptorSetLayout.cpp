@@ -42,6 +42,8 @@ DescriptorSetLayout::DescriptorSetLayout(
         mUniformBuffers.set(desc.binding, desc.type == backend::DescriptorType::UNIFORM_BUFFER);
         mStorageBuffers.set(desc.binding,
                 desc.type == backend::DescriptorType::SHADER_STORAGE_BUFFER);
+        mStorageImages.set(desc.binding,
+                backend::DescriptorSetLayoutDescriptor::isStorageImage(desc.type));
     }
 
     assert_invariant(mMaxDescriptorBinding < utils::bitset64::BIT_COUNT);

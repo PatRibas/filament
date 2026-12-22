@@ -32,6 +32,9 @@
 #include <filament/Engine.h>
 #include <filament/Material.h>
 #include <filament/MaterialInstance.h>
+#include <filament/Texture.h>
+
+#include <private/filament/BufferInterfaceBlock.h>
 
 #include <filamat/MaterialBuilder.h>
 
@@ -2155,6 +2158,60 @@ TEST(Material, MultiviewConfigFollowsBuildOption) {
 #else
     EXPECT_EQ(engine->getConfig().stereoscopicType, Engine::StereoscopicType::NONE);
 #endif
+    Engine::destroy(&engine);
+}
+
+TEST(Material, SurfaceMaterialInstanceBindsStorageImageParameter) {
+    Engine* engine = Engine::Builder()
+                             .backend(Engine::Backend::NOOP)
+                             .featureLevel(backend::FeatureLevel::FEATURE_LEVEL_2)
+                             .build();
+    ASSERT_NE(engine, nullptr);
+
+    filamat::MaterialBuilder builder;
+    builder.init();
+    builder.name("SurfaceStorageImageRuntimeTest");
+    builder.materialDomain(filamat::MaterialBuilder::MaterialDomain::SURFACE);
+    builder.shading(Shading::UNLIT);
+    builder.featureLevel(backend::FeatureLevel::FEATURE_LEVEL_2);
+    builder.optimization(filamat::MaterialBuilder::Optimization::NONE);
+    builder.image("storageOut", "rgba8",
+            uint8_t(BufferInterfaceBlock::Qualifier::WRITEONLY),
+            backend::SamplerType::SAMPLER_2D, backend::ShaderStageFlags::FRAGMENT);
+    builder.material(R"(
+        void material(inout MaterialInputs material) {
+            prepareMaterial(material);
+            imageStore(storageOut, ivec2(0, 0), vec4(1.0));
+            material.baseColor = vec4(1.0);
+        }
+    )");
+
+    filamat::Package const pkg = builder.build(engine->getJobSystem());
+    builder.shutdown();
+    ASSERT_TRUE(pkg.isValid());
+
+    Material* surfaceMaterial =
+            Material::Builder().package(pkg.getData(), pkg.getSize()).build(*engine);
+    ASSERT_NE(surfaceMaterial, nullptr);
+    EXPECT_EQ(surfaceMaterial->getMaterialDomain(), MaterialDomain::SURFACE);
+    EXPECT_TRUE(surfaceMaterial->hasParameter("storageOut"));
+
+    Texture* storageTex = Texture::Builder()
+                                  .width(4)
+                                  .height(4)
+                                  .levels(1)
+                                  .format(Texture::InternalFormat::RGBA8)
+                                  .usage(Texture::Usage::STORAGE | Texture::Usage::SAMPLEABLE)
+                                  .build(*engine);
+    ASSERT_NE(storageTex, nullptr);
+
+    MaterialInstance* mi = surfaceMaterial->createInstance("surface_storage_inst");
+    ASSERT_NE(mi, nullptr);
+    mi->setParameter("storageOut", storageTex);
+
+    engine->destroy(mi);
+    engine->destroy(storageTex);
+    engine->destroy(surfaceMaterial);
     Engine::destroy(&engine);
 }
 

@@ -1619,6 +1619,16 @@ id<MTLArgumentEncoder> MetalDescriptorSetLayout::getArgumentEncoderSlow(id<MTLDe
                 // TODO: support INPUT_ATTACHMENT
                 assert_invariant(false);
                 break;
+            case DescriptorType::STORAGE_IMAGE_2D_FLOAT:
+            case DescriptorType::STORAGE_IMAGE_2D_INT:
+            case DescriptorType::STORAGE_IMAGE_2D_UINT:
+            case DescriptorType::STORAGE_IMAGE_2D_ARRAY_FLOAT:
+            case DescriptorType::STORAGE_IMAGE_2D_ARRAY_INT:
+            case DescriptorType::STORAGE_IMAGE_2D_ARRAY_UINT:
+            case DescriptorType::STORAGE_IMAGE_3D_FLOAT:
+            case DescriptorType::STORAGE_IMAGE_3D_INT:
+            case DescriptorType::STORAGE_IMAGE_3D_UINT:
+                break;
         }
     }
     if (arguments.count == 0) {
@@ -1779,6 +1789,16 @@ id<MTLBuffer> MetalDescriptorSet::finalizeAndGetBuffer(MetalDriver* driver, Shad
             }
             case DescriptorType::INPUT_ATTACHMENT:
                 assert_invariant(false);
+                break;
+            case DescriptorType::STORAGE_IMAGE_2D_FLOAT:
+            case DescriptorType::STORAGE_IMAGE_2D_INT:
+            case DescriptorType::STORAGE_IMAGE_2D_UINT:
+            case DescriptorType::STORAGE_IMAGE_2D_ARRAY_FLOAT:
+            case DescriptorType::STORAGE_IMAGE_2D_ARRAY_INT:
+            case DescriptorType::STORAGE_IMAGE_2D_ARRAY_UINT:
+            case DescriptorType::STORAGE_IMAGE_3D_FLOAT:
+            case DescriptorType::STORAGE_IMAGE_3D_INT:
+            case DescriptorType::STORAGE_IMAGE_3D_UINT:
                 break;
         }
     }

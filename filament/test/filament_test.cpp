@@ -3710,6 +3710,12 @@ TEST(FilamentTest, BufferObjectVertexAndShaderStorageBindingTest) {
     Engine::destroy(&engine);
 }
 
+TEST(FilamentTest, IsImageFormatSupportedTest) {
+    Engine* engine = Engine::create(Engine::Backend::NOOP);
+    EXPECT_TRUE(Texture::isImageFormatSupported(*engine, Texture::InternalFormat::RGBA8));
+    Engine::destroy(&engine);
+}
+
 // Source compatibility: these constructors are public since 1.72.
 static_assert(std::is_constructible_v<FrameHistoryStream::NewFramesRange,
         FixedCapacityVector<Renderer::FrameInfo>, uint32_t*>);

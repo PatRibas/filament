@@ -257,6 +257,11 @@ template UTILS_PUBLIC float3 MaterialInstance::getParameter<float3>      (const 
 template UTILS_PUBLIC float4 MaterialInstance::getParameter<float4>      (const char* name, size_t nameLength) const;
 
 void MaterialInstance::setParameter(const char* const name, size_t const nameLength,
+        Texture const* const texture) {
+    downcast(this)->setParameterImpl({ name, nameLength }, downcast(texture));
+}
+
+void MaterialInstance::setParameter(const char* const name, size_t const nameLength,
         BufferObject const* const buffer, uint32_t const offset, uint32_t const size) {
     downcast(this)->setParameterImpl({ name, nameLength }, downcast(buffer), offset, size);
 }

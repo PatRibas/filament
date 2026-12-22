@@ -571,6 +571,8 @@ std::string ShaderGenerator::createSurfaceVertexProgram(ShaderModel const shader
     if (!mIsMaterialVertexShaderEmpty) {
         cg.generateBuffers(vs, DescriptorSetBindingPoints::PER_MATERIAL,
                 material.buffers, ShaderStage::VERTEX);
+        cg.generateImages(vs, DescriptorSetBindingPoints::PER_MATERIAL,
+                material.images, ShaderStage::VERTEX);
     }
 
     CodeGenerator::generateSeparator(vs);
@@ -709,6 +711,8 @@ std::string ShaderGenerator::createSurfaceFragmentProgram(ShaderModel const shad
 
     cg.generateBuffers(fs, DescriptorSetBindingPoints::PER_MATERIAL,
             material.buffers, ShaderStage::FRAGMENT);
+    cg.generateImages(fs, DescriptorSetBindingPoints::PER_MATERIAL,
+            material.images, ShaderStage::FRAGMENT);
 
     if (!filament::Variant::isValidDepthVariant(variant)) {
         if (!mOutputs.empty()) {
@@ -825,7 +829,8 @@ std::string ShaderGenerator::createSurfaceComputeProgram(ShaderModel const shade
     cg.generateBuffers(s, DescriptorSetBindingPoints::PER_MATERIAL, material.buffers,
             ShaderStage::COMPUTE);
 
-    // TODO: generate images
+    cg.generateImages(s, DescriptorSetBindingPoints::PER_MATERIAL, material.images,
+            ShaderStage::COMPUTE);
 
     CodeGenerator::generateSurfaceCommon(s, ShaderStage::COMPUTE);
     CodeGenerator::generateSurfaceGetters(s, ShaderStage::COMPUTE);
@@ -879,6 +884,8 @@ std::string ShaderGenerator::createPostProcessVertexProgram(ShaderModel const sm
     if (!mIsMaterialVertexShaderEmpty) {
         cg.generateBuffers(vs, DescriptorSetBindingPoints::PER_MATERIAL,
                 material.buffers, ShaderStage::VERTEX);
+        cg.generateImages(vs, DescriptorSetBindingPoints::PER_MATERIAL,
+                material.images, ShaderStage::VERTEX);
     }
 
     cg.generateCommonSamplers(vs, DescriptorSetBindingPoints::PER_MATERIAL, material.sib);
@@ -931,6 +938,8 @@ std::string ShaderGenerator::createPostProcessFragmentProgram(ShaderModel const 
 
     cg.generateBuffers(fs, DescriptorSetBindingPoints::PER_MATERIAL,
             material.buffers, ShaderStage::FRAGMENT);
+    cg.generateImages(fs, DescriptorSetBindingPoints::PER_MATERIAL,
+            material.images, ShaderStage::FRAGMENT);
 
     cg.generateCommonSamplers(fs, DescriptorSetBindingPoints::PER_MATERIAL, material.sib);
 

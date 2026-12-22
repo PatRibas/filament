@@ -79,6 +79,137 @@ static void expectValidComputeMaterial(std::string_view source) {
     filamat::MaterialBuilder::shutdown();
 }
 
+TEST(TestParseAndComputeMaterial, ImageQualifierDefault) {
+    expectValidComputeMaterial(R"(
+        material {
+            name: test_img_default,
+            domain: compute,
+            images: [ { name: img, format: r32f } ]
+        }
+        compute {
+            void compute() {
+                ivec2 c = ivec2(getGlobalInvocationID().xy);
+                imageStore(img, c, imageLoad(img, c) + vec4(1.0));
+            }
+        }
+    )");
+}
+
+TEST(TestParseAndComputeMaterial, ImageQualifierCoherent) {
+    expectValidComputeMaterial(R"(
+        material {
+            name: test_img_coherent,
+            domain: compute,
+            images: [ { name: img, format: r32f, qualifiers: [coherent] } ]
+        }
+        compute {
+            void compute() {
+                ivec2 c = ivec2(getGlobalInvocationID().xy);
+                imageStore(img, c, imageLoad(img, c) + vec4(1.0));
+            }
+        }
+    )");
+}
+
+TEST(TestParseAndComputeMaterial, ImageQualifierWriteonly) {
+    expectValidComputeMaterial(R"(
+        material {
+            name: test_img_writeonly,
+            domain: compute,
+            images: [ { name: img, format: rgba8, qualifiers: [writeonly] } ]
+        }
+        compute {
+            void compute() {
+                ivec2 c = ivec2(getGlobalInvocationID().xy);
+                imageStore(img, c, vec4(1.0));
+            }
+        }
+    )");
+}
+
+TEST(TestParseAndComputeMaterial, ImageQualifierReadonly) {
+    expectValidComputeMaterial(R"(
+        material {
+            name: test_img_readonly,
+            domain: compute,
+            images: [
+                { name: inImg, format: rgba8, qualifiers: [readonly] },
+                { name: outImg, format: rgba8, qualifiers: [writeonly] }
+            ]
+        }
+        compute {
+            void compute() {
+                ivec2 c = ivec2(getGlobalInvocationID().xy);
+                imageStore(outImg, c, imageLoad(inImg, c));
+            }
+        }
+    )");
+}
+
+TEST(TestParseAndComputeMaterial, ImageQualifierVolatile) {
+    expectValidComputeMaterial(R"(
+        material {
+            name: test_img_volatile,
+            domain: compute,
+            images: [ { name: img, format: r32f, qualifiers: [volatile] } ]
+        }
+        compute {
+            void compute() {
+                ivec2 c = ivec2(getGlobalInvocationID().xy);
+                imageStore(img, c, imageLoad(img, c) + vec4(1.0));
+            }
+        }
+    )");
+}
+
+TEST(TestParseAndComputeMaterial, ImageQualifierRestrict) {
+    expectValidComputeMaterial(R"(
+        material {
+            name: test_img_restrict,
+            domain: compute,
+            images: [ { name: img, format: r32f, qualifiers: [restrict] } ]
+        }
+        compute {
+            void compute() {
+                ivec2 c = ivec2(getGlobalInvocationID().xy);
+                imageStore(img, c, imageLoad(img, c) + vec4(1.0));
+            }
+        }
+    )");
+}
+
+TEST(TestParseAndComputeMaterial, ImageType2DArray) {
+    expectValidComputeMaterial(R"(
+        material {
+            name: test_img_2d_array,
+            domain: compute,
+            images: [ { name: img, type: image2dArray, format: rgba8, qualifiers: [writeonly] } ]
+        }
+        compute {
+            void compute() {
+                ivec3 c = ivec3(getGlobalInvocationID().xyz);
+                imageStore(img, c, vec4(1.0));
+            }
+        }
+    )");
+}
+
+TEST(TestParseAndComputeMaterial, ImageType3D) {
+    expectValidComputeMaterial(R"(
+        material {
+            name: test_img_3d,
+            domain: compute,
+            images: [ { name: img, type: image3d, format: r32f } ]
+        }
+        compute {
+            void compute() {
+                ivec3 c = ivec3(getGlobalInvocationID().xyz);
+                imageStore(img, c, imageLoad(img, c) + vec4(1.0));
+            }
+        }
+    )");
+}
+
 static void expectInvalidComputeMaterial(std::string_view source) {
     matp::MaterialParser parser;
     TestMaterialParser testParser(parser);
@@ -90,6 +221,78 @@ static void expectInvalidComputeMaterial(std::string_view source) {
     EXPECT_NE(result.getCode(), utils::StatusCode::OK);
 
     filamat::MaterialBuilder::shutdown();
+}
+
+TEST(TestParseAndComputeMaterial, ImageTypeCubemapRejected) {
+    expectInvalidComputeMaterial(R"(
+        material {
+            name: test_img_cubemap,
+            domain: compute,
+            images: [ { name: img, type: imageCubemap, format: rgba8, qualifiers: [writeonly] } ]
+        }
+        compute {
+            void compute() {}
+        }
+    )");
+}
+
+TEST(TestParseAndComputeMaterial, ImageTypeCubemapArrayRejected) {
+    expectInvalidComputeMaterial(R"(
+        material {
+            name: test_img_cubemap_array,
+            domain: compute,
+            images: [ { name: img, type: imageCubemapArray, format: rgba8, qualifiers: [writeonly] } ]
+        }
+        compute {
+            void compute() {}
+        }
+    )");
+}
+
+TEST(TestParseAndComputeMaterial, ReadWriteNonR32RequiresFeatureLevel3) {
+    matp::MaterialParser parser;
+    TestMaterialParser testParser(parser);
+    filamat::MaterialBuilder::init();
+
+    constexpr std::string_view kFl2Source = R"(
+        material {
+            name: test_rw_rgba8_fl2,
+            domain: compute,
+            images: [ { name: img, format: rgba8 } ]
+        }
+        compute {
+            void compute() {
+                ivec2 c = ivec2(getGlobalInvocationID().xy);
+                imageStore(img, c, imageLoad(img, c));
+            }
+        }
+    )";
+    {
+        filamat::MaterialBuilder builder;
+        EXPECT_EQ(testParser.parseMaterial(kFl2Source.data(), kFl2Source.size(), builder).getCode(),
+                utils::StatusCode::OK);
+        utils::JobSystem js;
+        js.adopt();
+        EXPECT_FALSE(builder.build(js).isValid());
+        js.emancipate();
+    }
+
+    filamat::MaterialBuilder::shutdown();
+
+    expectValidComputeMaterial(R"(
+        material {
+            name: test_rw_rgba8_fl3,
+            domain: compute,
+            featureLevel: 3,
+            images: [ { name: img, format: rgba8 } ]
+        }
+        compute {
+            void compute() {
+                ivec2 c = ivec2(getGlobalInvocationID().xy);
+                imageStore(img, c, imageLoad(img, c));
+            }
+        }
+    )");
 }
 
 TEST(TestParseAndComputeMaterial, BufferQualifiersOptionalAndMultiple) {
@@ -407,6 +610,197 @@ TEST(TestParseAndComputeMaterial, SurfaceMaterialSharesIncludedBuffersAndSupport
     EXPECT_TRUE(builder.build(js).isValid());
     js.emancipate();
     filamat::MaterialBuilder::shutdown();
+}
+
+TEST(TestParseAndComputeMaterial, SurfaceAndPostProcessStorageImagesParseAndCompile) {
+    auto expectValidGraphicsMaterial = [](std::string_view source) {
+        matp::MaterialParser parser;
+        TestMaterialParser testParser(parser);
+        filamat::MaterialBuilder::init();
+        filamat::MaterialBuilder builder;
+        builder.targetApi(filamat::MaterialBuilder::TargetApi::ALL);
+        EXPECT_EQ(testParser.parseMaterial(source.data(), source.size(), builder).getCode(),
+                utils::StatusCode::OK);
+        utils::JobSystem js;
+        js.adopt();
+        EXPECT_TRUE(builder.build(js).isValid());
+        js.emancipate();
+        filamat::MaterialBuilder::shutdown();
+    };
+
+    expectValidGraphicsMaterial(R"(
+        material {
+            name: test_surface_storage_images,
+            shadingModel: unlit,
+            featureLevel: 2,
+            images: [
+                {
+                    name: sharedLut,
+                    format: rgba8,
+                    qualifiers: [ readonly ],
+                    stages: [ vertex, fragment ]
+                },
+                {
+                    name: fragOut,
+                    format: rgba8,
+                    qualifiers: [ writeonly ],
+                    stages: [ fragment ]
+                }
+            ]
+        }
+        vertex {
+            void materialVertex(inout MaterialVertexInputs material) {
+                material.worldPosition.xyz += imageLoad(sharedLut, ivec2(0, 0)).xyz * 0.0;
+            }
+        }
+        fragment {
+            void material(inout MaterialInputs material) {
+                prepareMaterial(material);
+                vec4 c = imageLoad(sharedLut, ivec2(0, 0));
+                imageStore(fragOut, ivec2(0, 0), c);
+                material.baseColor = c;
+            }
+        }
+    )");
+
+    expectValidGraphicsMaterial(R"(
+        material {
+            name: test_postprocess_storage_image,
+            domain: postprocess,
+            featureLevel: 2,
+            images: [
+                {
+                    name: outImg,
+                    format: rgba8,
+                    qualifiers: [ writeonly ],
+                    stages: [ fragment ]
+                }
+            ]
+        }
+        fragment {
+            void postProcess(inout PostProcessInputs postProcess) {
+                imageStore(outImg, ivec2(0, 0), vec4(1.0));
+                postProcess.color = vec4(1.0);
+            }
+        }
+    )");
+}
+
+TEST(TestParseAndComputeMaterial, ImageInvalidStagesAndMetadataRejected) {
+    // Empty stages array, invalid stage name, non-array stages, unexpected key, and duplicate image
+    // names are rejected at parse time.
+    expectInvalidComputeMaterial(R"(
+        material {
+            name: test_img_empty_stages,
+            domain: compute,
+            images: [ { name: img, format: r32f, stages: [] } ]
+        }
+        compute { void compute() {} }
+    )");
+
+    expectInvalidComputeMaterial(R"(
+        material {
+            name: test_img_invalid_stage_name,
+            domain: compute,
+            images: [ { name: img, format: r32f, stages: [ geometry ] } ]
+        }
+        compute { void compute() {} }
+    )");
+
+    expectInvalidComputeMaterial(R"(
+        material {
+            name: test_img_non_array_stages,
+            domain: compute,
+            images: [ { name: img, format: r32f, stages: compute } ]
+        }
+        compute { void compute() {} }
+    )");
+
+    expectInvalidComputeMaterial(R"(
+        material {
+            name: test_img_unexpected_key,
+            domain: compute,
+            images: [ { name: img, format: r32f, bogusKey: true } ]
+        }
+        compute { void compute() {} }
+    )");
+
+    expectInvalidComputeMaterial(R"(
+        material {
+            name: test_img_duplicate_name,
+            domain: compute,
+            images: [
+                { name: img, format: r32f },
+                { name: img, format: rgba8, qualifiers: [ writeonly ] }
+            ]
+        }
+        compute { void compute() {} }
+    )");
+
+    auto expectBuildFails = [](std::string_view source) {
+        matp::MaterialParser parser;
+        TestMaterialParser testParser(parser);
+        filamat::MaterialBuilder::init();
+        filamat::MaterialBuilder builder;
+        EXPECT_EQ(testParser.parseMaterial(source.data(), source.size(), builder).getCode(),
+                utils::StatusCode::OK);
+        utils::JobSystem js;
+        js.adopt();
+        EXPECT_FALSE(builder.build(js).isValid());
+        js.emancipate();
+        filamat::MaterialBuilder::shutdown();
+    };
+
+    // Surface material omitting required 'stages' on an image -> must fail!
+    expectBuildFails(R"(
+        material {
+            name: test_surface_img_missing_stages,
+            shadingModel: unlit,
+            featureLevel: 2,
+            images: [ { name: outImg, format: rgba8, qualifiers: [ writeonly ] } ]
+        }
+        fragment {
+            void material(inout MaterialInputs material) { prepareMaterial(material); }
+        }
+    )");
+
+    // Surface material targeting 'compute' stage on an image -> must fail!
+    expectBuildFails(R"(
+        material {
+            name: test_surface_img_compute_stage,
+            shadingModel: unlit,
+            featureLevel: 2,
+            images: [ { name: outImg, format: rgba8, qualifiers: [ writeonly ], stages: [ compute ] } ]
+        }
+        fragment {
+            void material(inout MaterialInputs material) { prepareMaterial(material); }
+        }
+    )");
+
+    // Compute material targeting 'fragment' stage on an image -> must fail!
+    expectBuildFails(R"(
+        material {
+            name: test_compute_img_fragment_stage,
+            domain: compute,
+            images: [ { name: outImg, format: rgba8, qualifiers: [ writeonly ], stages: [ fragment ] } ]
+        }
+        compute {
+            void compute() {}
+        }
+    )");
+
+    // Surface material at featureLevel 1 with storage image -> must fail!
+    expectBuildFails(R"(
+        material {
+            name: test_surface_img_fl1_rejected,
+            shadingModel: unlit,
+            featureLevel: 1,
+            images: [ { name: outImg, format: rgba8, qualifiers: [ writeonly ], stages: [ fragment ] } ]
+        }
+        fragment {
+            void material(inout MaterialInputs material) { prepareMaterial(material); }
+        }
+    )");
 }
 
 TEST(TestParseAndComputeMaterial, BufferCountLimitsRespectFeatureLevel) {

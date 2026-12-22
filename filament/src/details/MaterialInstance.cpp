@@ -391,6 +391,28 @@ void FMaterialInstance::setParameterImpl(std::string_view const name,
     }
 }
 
+void FMaterialInstance::setParameterImpl(std::string_view const name, FTexture const* texture) {
+    FILAMENT_CHECK_PRECONDITION(texture)
+            << "Storage image parameter cannot be null.";
+    FILAMENT_CHECK_PRECONDITION(any(texture->getUsage() & TextureUsage::STORAGE))
+            << "Texture for storage image parameter \"" << name << "\" is not STORAGE.";
+    FILAMENT_CHECK_PRECONDITION(texture->getSampleCount() <= 1)
+            << "Multisample textures cannot be bound as storage images.";
+
+    auto const binding = mMaterial->getImageBinding(name);
+    auto const& layout = mMaterial->getDescriptorSetLayout();
+    DescriptorType const descriptorType = layout.getDescriptorType(binding);
+    FILAMENT_CHECK_PRECONDITION(DescriptorSet::isTextureCompatibleWithDescriptor(
+            texture->getTextureType(), texture->getTarget(), descriptorType))
+            << "Texture format " << int(texture->getFormat())
+            << " of type " << to_string(texture->getTextureType())
+            << " with target " << to_string(texture->getTarget())
+            << " is not compatible with storage image parameter \"" << name
+            << "\" of type " << to_string(descriptorType);
+
+    mDescriptorSet.setStorageImage(layout, binding, texture->getHwHandle());
+}
+
 void FMaterialInstance::setParameterImpl(std::string_view const name,
         FBufferObject const* buffer, uint32_t const offset, uint32_t size) {
     FILAMENT_CHECK_PRECONDITION(buffer)

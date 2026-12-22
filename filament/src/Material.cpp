@@ -150,6 +150,10 @@ bool Material::isSampler(const char* name) const noexcept {
     return downcast(this)->isSampler(name);
 }
 
+bool Material::isStorageImage(std::string_view name) const noexcept {
+    return downcast(this)->isStorageImage(name);
+}
+
 bool Material::isStorageBuffer(std::string_view name) const noexcept {
     return downcast(this)->isStorageBuffer(name);
 }

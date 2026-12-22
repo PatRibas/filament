@@ -307,6 +307,7 @@ private:
     void setParameterImpl(std::string_view name,
             FTexture const* texture, TextureSampler const& sampler);
 
+    void setParameterImpl(std::string_view name, FTexture const* texture);
     void setParameterImpl(std::string_view name, FBufferObject const* buffer,
             uint32_t offset, uint32_t size);
 

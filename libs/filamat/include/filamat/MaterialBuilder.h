@@ -348,6 +348,13 @@ public:
     MaterialBuilder& buffer(
             const char* UTILS_NONNULL name, std::optional<ShaderStageFlags> stages = {});
 
+    //! Add a storage image parameter to this material.
+    //! `stages` may be omitted for `MaterialDomain::COMPUTE` (defaulting to `COMPUTE`), and is
+    //! required for `SURFACE` and `POST_PROCESS` materials.
+    MaterialBuilder& image(const char* UTILS_NONNULL name, const char* UTILS_NONNULL format,
+            uint8_t qualifiers = 0, SamplerType type = SamplerType::SAMPLER_2D,
+            std::optional<ShaderStageFlags> stages = {});
+
     //! Custom variables (all float4).
     MaterialBuilder& variable(Variable v, const char* UTILS_NONNULL name) noexcept;
 
@@ -830,8 +837,12 @@ public:
     UTILS_NOAPIGEN
     static bool isValidGlslIdentifier(std::string_view name) noexcept;
 
+    UTILS_NOAPIGEN
+    static bool isValidImageFormat(std::string_view format) noexcept;
+
     static constexpr size_t MAX_SUBPASS_COUNT = 1;
     static constexpr size_t MAX_BUFFERS_COUNT = filament::backend::MAX_SSBO_COUNT;
+    static constexpr size_t MAX_IMAGES_COUNT = filament::backend::MAX_STORAGE_IMAGE_COUNT;
     using ParameterList = std::vector<Parameter>;
     using SubpassList = Parameter[MAX_SUBPASS_COUNT];
     struct Buffer {
@@ -844,6 +855,15 @@ public:
         uint8_t qualifiers = 0;
     };
     using BufferList = std::vector<Buffer>;
+    struct Image {
+        utils::CString name;
+        utils::CString format;
+        uint8_t qualifiers = 0;
+        SamplerType type = SamplerType::SAMPLER_2D;
+        std::optional<ShaderStageFlags> declaredStages;
+        ShaderStageFlags stages = ShaderStageFlags::NONE;
+    };
+    using ImageList = std::vector<Image>;
     using ConstantList = std::vector<Constant>;
     using PushConstantList = std::vector<PushConstant>;
 
@@ -958,6 +978,7 @@ private:
     VariableList mVariables;
     OutputList mOutputs;
     BufferList mBuffers;
+    ImageList mImages;
     bool mResourceValidationFailed = false;
 
     ShaderQuality mShaderQuality = ShaderQuality::DEFAULT;

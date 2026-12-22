@@ -403,6 +403,10 @@ public:
     //! Indicates whether an existing parameter is a sampler or not.
     bool isSampler(const char* UTILS_NONNULL name) const noexcept;
 
+    //! Indicates whether an existing parameter is a storage image or not.
+    UTILS_NOAPIGEN
+    bool isStorageImage(std::string_view name) const noexcept;
+
     //! Indicates whether an existing parameter is a shader storage buffer or not.
     UTILS_NOAPIGEN
     bool isStorageBuffer(std::string_view name) const noexcept;

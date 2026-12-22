@@ -247,6 +247,24 @@ Texture::Builder& Texture::Builder::async(
 }
 
 Texture* Texture::Builder::build(Engine& engine) const {
+    if (any(mImpl->mUsage & Texture::Usage::STORAGE)) {
+        FILAMENT_CHECK_PRECONDITION(mImpl->mTarget == SamplerType::SAMPLER_2D ||
+                                    mImpl->mTarget == SamplerType::SAMPLER_2D_ARRAY ||
+                                    mImpl->mTarget == SamplerType::SAMPLER_3D)
+                << "Storage textures must be 2D, 2D_ARRAY, or 3D, texture name="
+                << getNameOrDefault().c_str_safe();
+        FILAMENT_CHECK_PRECONDITION(mImpl->mSamples <= 1)
+                << "Multisample textures cannot have STORAGE usage, texture name="
+                << getNameOrDefault().c_str_safe();
+        FILAMENT_CHECK_PRECONDITION(!mImpl->mTextureIsSwizzled)
+                << "Swizzled textures cannot have STORAGE usage, texture name="
+                << getNameOrDefault().c_str_safe();
+        FILAMENT_CHECK_PRECONDITION(Texture::isImageFormatSupported(engine, mImpl->mFormat))
+                << "Image format " << uint16_t(mImpl->mFormat)
+                << " not supported for STORAGE usage on this platform, texture name="
+                << getNameOrDefault().c_str_safe();
+    }
+
     if (mImpl->mTarget != SamplerType::SAMPLER_EXTERNAL) {
         FILAMENT_CHECK_PRECONDITION(Texture::isTextureFormatSupported(engine, mImpl->mFormat))
                 << "Texture format " << uint16_t(mImpl->mFormat)
@@ -881,6 +899,11 @@ void FTexture::updateLodRange(uint8_t const level) noexcept {
 bool FTexture::isTextureFormatSupported(FEngine const& engine,
         InternalFormat const format) noexcept {
     return const_cast<FEngine&>(engine).getDriverApi().isTextureFormatSupported(format);
+}
+
+bool FTexture::isImageFormatSupported(FEngine const& engine,
+        InternalFormat const format) noexcept {
+    return const_cast<FEngine&>(engine).getDriverApi().isImageFormatSupported(format);
 }
 
 bool FTexture::isTextureFormatMipmappable(FEngine const& engine,

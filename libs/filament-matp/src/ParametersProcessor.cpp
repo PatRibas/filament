@@ -527,6 +527,146 @@ static Status processBuffers(MaterialBuilder& builder, const JsonishValue& v) {
     return status;
 }
 
+static Status parseQualifiers(const JsonishArray& jsonArray, const char* context,
+        uint8_t& outQualifiers) noexcept {
+    using namespace std::literals;
+    using Qualifier = filament::BufferInterfaceBlock::Qualifier;
+    uint8_t qualifiers = 0;
+    for (auto const* value : jsonArray.getElements()) {
+        if (value->getType() != JsonishValue::Type::STRING) {
+            io::sstream errorMessage;
+            errorMessage << context << ": qualifiers must be an array of STRINGs.";
+            return Status::invalidArgument(errorMessage.c_str());
+        }
+        auto const& qualifierString = value->toJsonString()->getString();
+        if (qualifierString == "coherent"sv) {
+            qualifiers |= uint8_t(Qualifier::COHERENT);
+        } else if (qualifierString == "writeonly"sv) {
+            qualifiers |= uint8_t(Qualifier::WRITEONLY);
+        } else if (qualifierString == "readonly"sv) {
+            qualifiers |= uint8_t(Qualifier::READONLY);
+        } else if (qualifierString == "volatile"sv) {
+            qualifiers |= uint8_t(Qualifier::VOLATILE);
+        } else if (qualifierString == "restrict"sv) {
+            qualifiers |= uint8_t(Qualifier::RESTRICT);
+        } else {
+            io::sstream errorMessage;
+            errorMessage << context << ": invalid qualifier '" << qualifierString << "'.";
+            return Status::invalidArgument(errorMessage.c_str());
+        }
+    }
+    if ((qualifiers & uint8_t(Qualifier::READONLY)) &&
+            (qualifiers & uint8_t(Qualifier::WRITEONLY))) {
+        io::sstream errorMessage;
+        errorMessage << context << ": 'readonly' and 'writeonly' qualifiers cannot be combined.";
+        return Status::invalidArgument(errorMessage.c_str());
+    }
+    outQualifiers = qualifiers;
+    return Status::ok();
+}
+
+static Status processImage(MaterialBuilder& builder, const JsonishObject& jsonObject,
+        std::vector<std::string>& seenImageNames) noexcept {
+    for (auto const& [key, _] : jsonObject.getEntries()) {
+        if (key != "name" && key != "format" && key != "qualifiers" && key != "type" &&
+                key != "stages") {
+            io::sstream errorMessage;
+            errorMessage << "images: unexpected key '" << key
+                         << "' (only 'name', 'format', 'qualifiers', 'type', and 'stages' are "
+                            "supported).";
+            return Status::invalidArgument(errorMessage.c_str());
+        }
+    }
+
+    const JsonishValue* nameValue = jsonObject.getValue("name");
+    const JsonishValue* formatValue = jsonObject.getValue("format");
+    if (!nameValue || !formatValue) {
+        return Status::invalidArgument("images entries require 'name' and 'format' keys.");
+    }
+    if (nameValue->getType() != JsonishValue::STRING ||
+            formatValue->getType() != JsonishValue::STRING) {
+        return Status::invalidArgument("images name and format values must be STRINGs.");
+    }
+
+    auto const& name = nameValue->toJsonString()->getString();
+    auto const& format = formatValue->toJsonString()->getString();
+    if (name.empty() || format.empty()) {
+        return Status::invalidArgument("images: 'name' and 'format' must not be empty.");
+    }
+    if (!MaterialBuilder::isValidGlslIdentifier(name)) {
+        return Status::invalidArgument(
+                "images: 'name' must be a non-empty valid GLSL identifier.");
+    }
+    if (std::find(seenImageNames.begin(), seenImageNames.end(), name) != seenImageNames.end()) {
+        io::sstream errorMessage;
+        errorMessage << "images: duplicate image name '" << name << "'.";
+        return Status::invalidArgument(errorMessage.c_str());
+    }
+    if (seenImageNames.size() >= MaterialBuilder::MAX_IMAGES_COUNT) {
+        return Status::invalidArgument("images: exceeded maximum number of storage images.");
+    }
+    if (!MaterialBuilder::isValidImageFormat(format)) {
+        return Status::invalidArgument("images: invalid GLSL image format qualifier.");
+    }
+
+    uint8_t qualifiers = 0;
+    if (const JsonishValue* qualifiersValue = jsonObject.getValue("qualifiers")) {
+        if (qualifiersValue->getType() != JsonishValue::ARRAY) {
+            return Status::invalidArgument("images: qualifiers value must be an ARRAY.");
+        }
+        Status const qualifierStatus =
+                parseQualifiers(*qualifiersValue->toJsonArray(), "images", qualifiers);
+        if (!qualifierStatus.isOk()) {
+            return qualifierStatus;
+        }
+    }
+
+    MaterialBuilder::SamplerType imageType = MaterialBuilder::SamplerType::SAMPLER_2D;
+    if (const JsonishValue* typeValue = jsonObject.getValue("type")) {
+        if (typeValue->getType() != JsonishValue::STRING) {
+            return Status::invalidArgument("images: type value must be a STRING.");
+        }
+        using namespace std::literals;
+        auto const& typeString = typeValue->toJsonString()->getString();
+        if (typeString == "image2d"sv || typeString == "image2D"sv) {
+            imageType = MaterialBuilder::SamplerType::SAMPLER_2D;
+        } else if (typeString == "image2dArray"sv || typeString == "image2DArray"sv) {
+            imageType = MaterialBuilder::SamplerType::SAMPLER_2D_ARRAY;
+        } else if (typeString == "image3d"sv || typeString == "image3D"sv) {
+            imageType = MaterialBuilder::SamplerType::SAMPLER_3D;
+        } else {
+            return Status::invalidArgument("images: invalid type value.");
+        }
+    }
+
+    std::optional<filament::backend::ShaderStageFlags> stages;
+    if (Status const stageStatus = parseStages(
+                jsonObject.getValue("stages"), "images", "image", name,
+                /*allowEmpty=*/false, stages);
+            !stageStatus.isOk()) {
+        return stageStatus;
+    }
+
+    seenImageNames.push_back(name);
+    builder.image(name.c_str(), format.c_str(), qualifiers, imageType, stages);
+    return Status::ok();
+}
+
+static Status processImages(MaterialBuilder& builder, const JsonishValue& value) {
+    auto const* jsonArray = value.toJsonArray();
+    std::vector<std::string> seenImageNames;
+    for (auto const* image : jsonArray->getElements()) {
+        if (image->getType() != JsonishValue::OBJECT) {
+            return Status::invalidArgument("images must be an array of OBJECTs.");
+        }
+        Status const status = processImage(builder, *image->toJsonObject(), seenImageNames);
+        if (!status.isOk()) {
+            return status;
+        }
+    }
+    return Status::ok();
+}
+
 
 static Status processSubpass(
         MaterialBuilder& builder, const JsonishObject& jsonObject) noexcept {
@@ -1328,6 +1468,7 @@ ParametersProcessor::ParametersProcessor() {
     mParameters["parameters"]                    = { &processParameters, Type::ARRAY };
     mParameters["constants"]                     = { &processConstants, Type::ARRAY };
     mParameters["buffers"]                       = { &processBuffers, Type::ARRAY };
+    mParameters["images"]                        = { &processImages, Type::ARRAY };
     mParameters["subpasses"]                     = { &processSubpasses, Type::ARRAY };
     mParameters["variables"]                     = { &processVariables, Type::ARRAY };
     mParameters["requires"]                      = { &processRequires, Type::ARRAY };

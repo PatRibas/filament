@@ -60,6 +60,14 @@ MetalArgumentBuffer::Builder& MetalArgumentBuffer::Builder::buffer(
     return *this;
 }
 
+MetalArgumentBuffer::Builder& MetalArgumentBuffer::Builder::image(
+        size_t index, const std::string& name,
+        filament::backend::DescriptorType type, Access access) noexcept {
+    assert_invariant(filament::backend::DescriptorSetLayoutDescriptor::isStorageImage(type));
+    mArguments.emplace_back(ImageArgument { name, index, type, access });
+    return *this;
+}
+
 MetalArgumentBuffer* MetalArgumentBuffer::Builder::build() {
     assert_invariant(!mName.empty());
     return new MetalArgumentBuffer(*this);
@@ -138,6 +146,35 @@ std::ostream& MetalArgumentBuffer::Builder::BufferArgument::write(std::ostream& 
             break;
     }
     os << type << "* " << name << " [[id(" << index << ")]];" << std::endl;
+    return os;
+}
+
+std::ostream& MetalArgumentBuffer::Builder::ImageArgument::write(std::ostream& os) const {
+    if (filament::backend::is2dTypeDescriptor(type)) {
+        os << "texture2d<";
+    } else if (filament::backend::is2dArrayTypeDescriptor(type)) {
+        os << "texture2d_array<";
+    } else if (filament::backend::is3dTypeDescriptor(type)) {
+        os << "texture3d<";
+    } else {
+        assert_invariant(false);
+    }
+    if (filament::backend::isFloatDescriptor(type)) {
+        os << "float";
+    } else if (filament::backend::isIntDescriptor(type)) {
+        os << "int";
+    } else if (filament::backend::isUnsignedIntDescriptor(type)) {
+        os << "uint";
+    } else {
+        assert_invariant(false);
+    }
+    switch (access) {
+        case Access::SAMPLE:     os << "> ";                    break;
+        case Access::READ:       os << ", access::read> ";       break;
+        case Access::WRITE:      os << ", access::write> ";      break;
+        case Access::READ_WRITE: os << ", access::read_write> "; break;
+    }
+    os << name << " [[id(" << index << ")]];" << std::endl;
     return os;
 }
 

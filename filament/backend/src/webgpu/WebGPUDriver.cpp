@@ -1066,6 +1066,10 @@ bool WebGPUDriver::isTextureFormatSupported(const TextureFormat format) {
     return true;
 }
 
+bool WebGPUDriver::isImageFormatSupported(const TextureFormat format) {
+    return false;
+}
+
 bool WebGPUDriver::isTextureSwizzleSupported() {
 #if defined(__EMSCRIPTEN__)
     return false;

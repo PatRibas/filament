@@ -165,6 +165,17 @@ WebGPUDescriptorSetLayout::WebGPUDescriptorSetLayout(DescriptorSetLayout const& 
                 PANIC_POSTCONDITION("External Sampler is not supported");
                 break;
             }
+            case DescriptorType::STORAGE_IMAGE_2D_FLOAT:
+            case DescriptorType::STORAGE_IMAGE_2D_INT:
+            case DescriptorType::STORAGE_IMAGE_2D_UINT:
+            case DescriptorType::STORAGE_IMAGE_2D_ARRAY_FLOAT:
+            case DescriptorType::STORAGE_IMAGE_2D_ARRAY_INT:
+            case DescriptorType::STORAGE_IMAGE_2D_ARRAY_UINT:
+            case DescriptorType::STORAGE_IMAGE_3D_FLOAT:
+            case DescriptorType::STORAGE_IMAGE_3D_INT:
+            case DescriptorType::STORAGE_IMAGE_3D_UINT:
+                PANIC_POSTCONDITION("Storage images are not supported");
+                break;
         }
         if (isDepthDescriptor(fEntry.type)) {
             wEntry.texture.sampleType = wgpu::TextureSampleType::Depth;

@@ -400,6 +400,10 @@ Program::Descriptor const* FMaterial::findPerMaterialDescriptor(
     return pos != descriptors.end() ? pos : nullptr;
 }
 
+bool FMaterial::isStorageImage(std::string_view const name) const noexcept {
+    return findPerMaterialDescriptor(name, DescriptorSetLayoutDescriptor::isStorageImage) != nullptr;
+}
+
 bool FMaterial::isStorageBuffer(std::string_view const name) const noexcept {
     return findPerMaterialDescriptor(name, [](DescriptorType const type) {
         return type == DescriptorType::SHADER_STORAGE_BUFFER;
@@ -575,6 +579,14 @@ FixedCapacityVector<Program::SpecializationConstant> FMaterial::processSpecializ
 descriptor_binding_t FMaterial::getSamplerBinding(
         std::string_view const& name) const {
     return mDefinition.samplerInterfaceBlock.getSamplerInfo(name)->binding;
+}
+
+descriptor_binding_t FMaterial::getImageBinding(std::string_view const name) const {
+    auto const* desc = findPerMaterialDescriptor(
+            name, DescriptorSetLayoutDescriptor::isStorageImage);
+    FILAMENT_CHECK_PRECONDITION(desc != nullptr)
+            << "Storage image parameter " << name << " does not exist.";
+    return desc->binding;
 }
 
 descriptor_binding_t FMaterial::getBufferBinding(std::string_view const name) const {

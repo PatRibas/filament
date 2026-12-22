@@ -155,6 +155,32 @@ TEST(ArgBufferFixup, BufferAddressSpaces) {
     MetalArgumentBuffer::destroy(&argBuffer);
 }
 
+TEST(ArgBufferFixup, StorageImages) {
+    auto argBuffer = MetalArgumentBuffer::Builder()
+            .name("myArgumentBuffer")
+            .image(0, "imageFloat", DescriptorType::STORAGE_IMAGE_2D_FLOAT)
+            .image(1, "imageInt", DescriptorType::STORAGE_IMAGE_2D_INT,
+                    MetalArgumentBuffer::Access::READ)
+            .image(2, "imageUint", DescriptorType::STORAGE_IMAGE_2D_UINT)
+            .image(3, "image2dArray", DescriptorType::STORAGE_IMAGE_2D_ARRAY_FLOAT)
+            .image(4, "image3d", DescriptorType::STORAGE_IMAGE_3D_FLOAT,
+                    MetalArgumentBuffer::Access::READ_WRITE)
+            .build();
+
+    const std::string expected =
+            "struct myArgumentBuffer {\n"
+            "texture2d<float, access::write> imageFloat [[id(0)]];\n"
+            "texture2d<int, access::read> imageInt [[id(1)]];\n"
+            "texture2d<uint, access::write> imageUint [[id(2)]];\n"
+            "texture2d_array<float, access::write> image2dArray [[id(3)]];\n"
+            "texture3d<float, access::read_write> image3d [[id(4)]];\n"
+            "}";
+
+    EXPECT_EQ(argBuffer->getMsl(), expected);
+
+    MetalArgumentBuffer::destroy(&argBuffer);
+}
+
 TEST(ArgBufferFixup, TextureAndSamplerMS) {
     auto argBuffer =
             MetalArgumentBuffer::Builder()

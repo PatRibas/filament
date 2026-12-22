@@ -28,6 +28,7 @@
 
 #include <utils/sstream.h>
 
+#include <algorithm>
 #include <cctype>
 #include <iomanip>
 
@@ -255,6 +256,22 @@ io::sstream& CodeGenerator::generateCommonProlog(io::sstream& out, ShaderStage c
         }
         if (material.has3dSamplers) {
             out << "precision lowp sampler3D;\n";
+        }
+        if ((stage == ShaderStage::COMPUTE || !material.images.empty()) &&
+                (mTargetLanguage == TargetLanguage::SPIRV ||
+                        mFeatureLevel >= FeatureLevel::FEATURE_LEVEL_2)) {
+            // Image uniforms have no implicit precision in GLSL ES. Materials using storage
+            // images (or compute materials) can declare any of the supported image types, so
+            // provide a default for each of them.
+            out << "precision highp image2D;\n";
+            out << "precision highp iimage2D;\n";
+            out << "precision highp uimage2D;\n";
+            out << "precision highp image2DArray;\n";
+            out << "precision highp iimage2DArray;\n";
+            out << "precision highp uimage2DArray;\n";
+            out << "precision highp image3D;\n";
+            out << "precision highp iimage3D;\n";
+            out << "precision highp uimage3D;\n";
         }
     }
 
@@ -645,6 +662,55 @@ io::sstream& CodeGenerator::generateBuffers(io::sstream& out,
             emitMemoryQualifiers(out, qualifiers);
         }
         out << '\n';
+    }
+    return out;
+}
+
+io::sstream& CodeGenerator::generateImages(io::sstream& out,
+        DescriptorSetBindingPoints const set,
+        MaterialInfo::ImageContainer const& images, ShaderStage const stage) const {
+    if (images.empty()) {
+        return out;
+    }
+
+    static constexpr char const* kImageTypes[] = {
+        "image2D",       "iimage2D",       "uimage2D",
+        "image2DArray",  "iimage2DArray",  "uimage2DArray",
+        "image3D",       "iimage3D",       "uimage3D",
+    };
+    for (auto const& image : images) {
+        uint32_t const openGlBinding = (mTargetApi == TargetApi::OPENGL)
+                ? getUniqueImageBindingPoint()
+                : 0;
+        if (!hasShaderType(image.stages, stage)) {
+            continue;
+        }
+
+        size_t const idx = size_t(int(image.descriptorType) -
+                int(backend::DescriptorType::STORAGE_IMAGE_2D_FLOAT));
+        assert_invariant(idx < std::size(kImageTypes));
+
+        uint8_t qualifiers = image.qualifiers;
+        if (mTargetApi == TargetApi::WEBGPU && any(image.stages & ShaderStageFlags::VERTEX)) {
+            // WebGPU only permits read-only storage textures in the vertex stage, so any
+            // descriptor visible to VERTEX uses StorageTextureAccess::ReadOnly across its
+            // visible stages.
+            qualifiers = (qualifiers & ~uint8_t(BufferInterfaceBlock::Qualifier::WRITEONLY)) |
+                    uint8_t(BufferInterfaceBlock::Qualifier::READONLY);
+        }
+
+        out << "\nlayout(";
+        if (mTargetApi != TargetApi::OPENGL &&
+                (mTargetLanguage == TargetLanguage::SPIRV ||
+                        mFeatureLevel >= FeatureLevel::FEATURE_LEVEL_2)) {
+            out << "set = " << +set << ", ";
+        }
+        uint32_t const binding = (mTargetApi == TargetApi::OPENGL)
+                ? openGlBinding
+                : uint32_t(image.binding);
+        out << "binding = " << binding << ", " << image.format.c_str() << ") uniform ";
+        emitMemoryQualifiers(out, qualifiers);
+        out << kImageTypes[idx] << " " << image.name.c_str() << ";\n";
     }
     return out;
 }

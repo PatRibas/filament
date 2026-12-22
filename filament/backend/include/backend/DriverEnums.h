@@ -116,6 +116,7 @@ static constexpr size_t MAX_SAMPLER_COUNT           = 62;   // Maximum needed at
 static constexpr size_t MAX_VERTEX_BUFFER_COUNT     = 16;   // Max number of bound buffer objects.
 static constexpr size_t MAX_SSBO_COUNT              = 30;   // Maximum needed at feature level 3.
 static constexpr size_t RESERVED_SSBO_COUNT         = 2;    // Reserved for Filament's own use in non-compute materials.
+static constexpr size_t MAX_STORAGE_IMAGE_COUNT     = 4;    // This is guaranteed by OpenGL ES.
 static constexpr size_t MAX_DESCRIPTOR_SET_COUNT    = 4;    // This is guaranteed by Vulkan.
 static constexpr size_t MAX_DESCRIPTOR_COUNT        = 64;   // per set
 
@@ -340,6 +341,17 @@ constexpr std::string_view to_string(TextureType type) noexcept {
      UNIFORM_BUFFER,
      SHADER_STORAGE_BUFFER,
      INPUT_ATTACHMENT,
+     STORAGE_IMAGE_2D_FLOAT,
+     STORAGE_IMAGE_2D_INT,
+     STORAGE_IMAGE_2D_UINT,
+
+     STORAGE_IMAGE_2D_ARRAY_FLOAT,
+     STORAGE_IMAGE_2D_ARRAY_INT,
+     STORAGE_IMAGE_2D_ARRAY_UINT,
+
+     STORAGE_IMAGE_3D_FLOAT,
+     STORAGE_IMAGE_3D_INT,
+     STORAGE_IMAGE_3D_UINT,
  };
 
 constexpr bool isDepthDescriptor(DescriptorType const type) noexcept {
@@ -363,6 +375,9 @@ constexpr bool isFloatDescriptor(DescriptorType const type) noexcept {
         case DescriptorType::SAMPLER_3D_FLOAT:
         case DescriptorType::SAMPLER_2D_MS_FLOAT:
         case DescriptorType::SAMPLER_2D_MS_ARRAY_FLOAT:
+        case DescriptorType::STORAGE_IMAGE_2D_FLOAT:
+        case DescriptorType::STORAGE_IMAGE_2D_ARRAY_FLOAT:
+        case DescriptorType::STORAGE_IMAGE_3D_FLOAT:
             return true;
         default: ;
     }
@@ -378,6 +393,9 @@ constexpr bool isIntDescriptor(DescriptorType const type) noexcept {
         case DescriptorType::SAMPLER_3D_INT:
         case DescriptorType::SAMPLER_2D_MS_INT:
         case DescriptorType::SAMPLER_2D_MS_ARRAY_INT:
+        case DescriptorType::STORAGE_IMAGE_2D_INT:
+        case DescriptorType::STORAGE_IMAGE_2D_ARRAY_INT:
+        case DescriptorType::STORAGE_IMAGE_3D_INT:
             return true;
         default: ;
     }
@@ -393,6 +411,9 @@ constexpr bool isUnsignedIntDescriptor(DescriptorType const type) noexcept {
         case DescriptorType::SAMPLER_3D_UINT:
         case DescriptorType::SAMPLER_2D_MS_UINT:
         case DescriptorType::SAMPLER_2D_MS_ARRAY_UINT:
+        case DescriptorType::STORAGE_IMAGE_2D_UINT:
+        case DescriptorType::STORAGE_IMAGE_2D_ARRAY_UINT:
+        case DescriptorType::STORAGE_IMAGE_3D_UINT:
             return true;
         default: ;
     }
@@ -404,6 +425,9 @@ constexpr bool is3dTypeDescriptor(DescriptorType const type) noexcept {
         case DescriptorType::SAMPLER_3D_FLOAT:
         case DescriptorType::SAMPLER_3D_INT:
         case DescriptorType::SAMPLER_3D_UINT:
+        case DescriptorType::STORAGE_IMAGE_3D_FLOAT:
+        case DescriptorType::STORAGE_IMAGE_3D_INT:
+        case DescriptorType::STORAGE_IMAGE_3D_UINT:
             return true;
         default: ;
     }
@@ -419,6 +443,9 @@ constexpr bool is2dTypeDescriptor(DescriptorType const type) noexcept {
         case DescriptorType::SAMPLER_2D_MS_FLOAT:
         case DescriptorType::SAMPLER_2D_MS_INT:
         case DescriptorType::SAMPLER_2D_MS_UINT:
+        case DescriptorType::STORAGE_IMAGE_2D_FLOAT:
+        case DescriptorType::STORAGE_IMAGE_2D_INT:
+        case DescriptorType::STORAGE_IMAGE_2D_UINT:
             return true;
         default: ;
     }
@@ -434,6 +461,9 @@ constexpr bool is2dArrayTypeDescriptor(DescriptorType const type) noexcept {
         case DescriptorType::SAMPLER_2D_MS_ARRAY_FLOAT:
         case DescriptorType::SAMPLER_2D_MS_ARRAY_INT:
         case DescriptorType::SAMPLER_2D_MS_ARRAY_UINT:
+        case DescriptorType::STORAGE_IMAGE_2D_ARRAY_FLOAT:
+        case DescriptorType::STORAGE_IMAGE_2D_ARRAY_INT:
+        case DescriptorType::STORAGE_IMAGE_2D_ARRAY_UINT:
             return true;
         default: ;
     }
@@ -507,6 +537,15 @@ constexpr std::string_view to_string(DescriptorType type) noexcept {
         DESCRIPTOR_TYPE_CASE(SAMPLER_2D_MS_ARRAY_INT)
         DESCRIPTOR_TYPE_CASE(SAMPLER_2D_MS_ARRAY_UINT)
         DESCRIPTOR_TYPE_CASE(SAMPLER_EXTERNAL)
+        DESCRIPTOR_TYPE_CASE(STORAGE_IMAGE_2D_FLOAT)
+        DESCRIPTOR_TYPE_CASE(STORAGE_IMAGE_2D_INT)
+        DESCRIPTOR_TYPE_CASE(STORAGE_IMAGE_2D_UINT)
+        DESCRIPTOR_TYPE_CASE(STORAGE_IMAGE_2D_ARRAY_FLOAT)
+        DESCRIPTOR_TYPE_CASE(STORAGE_IMAGE_2D_ARRAY_INT)
+        DESCRIPTOR_TYPE_CASE(STORAGE_IMAGE_2D_ARRAY_UINT)
+        DESCRIPTOR_TYPE_CASE(STORAGE_IMAGE_3D_FLOAT)
+        DESCRIPTOR_TYPE_CASE(STORAGE_IMAGE_3D_INT)
+        DESCRIPTOR_TYPE_CASE(STORAGE_IMAGE_3D_UINT)
         DESCRIPTOR_TYPE_CASE(UNIFORM_BUFFER)
         DESCRIPTOR_TYPE_CASE(SHADER_STORAGE_BUFFER)
         DESCRIPTOR_TYPE_CASE(INPUT_ATTACHMENT)
@@ -537,9 +576,32 @@ struct DescriptorSetLayoutDescriptor {
     static bool isSampler(DescriptorType type) noexcept {
         return int(type) <= int(DescriptorType::SAMPLER_EXTERNAL);
     }
+    static bool isStorageImage(DescriptorType type) noexcept {
+        static_assert(int(DescriptorType::STORAGE_IMAGE_2D_INT) ==
+                int(DescriptorType::STORAGE_IMAGE_2D_FLOAT) + 1);
+        static_assert(int(DescriptorType::STORAGE_IMAGE_2D_UINT) ==
+                int(DescriptorType::STORAGE_IMAGE_2D_FLOAT) + 2);
+        static_assert(int(DescriptorType::STORAGE_IMAGE_2D_ARRAY_FLOAT) ==
+                int(DescriptorType::STORAGE_IMAGE_2D_FLOAT) + 3);
+        static_assert(int(DescriptorType::STORAGE_IMAGE_2D_ARRAY_INT) ==
+                int(DescriptorType::STORAGE_IMAGE_2D_FLOAT) + 4);
+        static_assert(int(DescriptorType::STORAGE_IMAGE_2D_ARRAY_UINT) ==
+                int(DescriptorType::STORAGE_IMAGE_2D_FLOAT) + 5);
+        static_assert(int(DescriptorType::STORAGE_IMAGE_3D_FLOAT) ==
+                int(DescriptorType::STORAGE_IMAGE_2D_FLOAT) + 6);
+        static_assert(int(DescriptorType::STORAGE_IMAGE_3D_INT) ==
+                int(DescriptorType::STORAGE_IMAGE_2D_FLOAT) + 7);
+        static_assert(int(DescriptorType::STORAGE_IMAGE_3D_UINT) ==
+                int(DescriptorType::STORAGE_IMAGE_2D_FLOAT) + 8);
+        return int(type) >= int(DescriptorType::STORAGE_IMAGE_2D_FLOAT) &&
+               int(type) <= int(DescriptorType::STORAGE_IMAGE_3D_UINT);
+    }
     static bool isBuffer(DescriptorType type) noexcept {
         return type == DescriptorType::UNIFORM_BUFFER ||
                type == DescriptorType::SHADER_STORAGE_BUFFER;
+    }
+    static bool isTexture(DescriptorType type) noexcept {
+        return isSampler(type) || isStorageImage(type);
     }
     DescriptorType type;
     ShaderStageFlags stageFlags;
@@ -1199,6 +1261,7 @@ enum class UTILS_APIGEN_FLAGS TextureUsage : uint16_t {
     BLIT_DST            = 0x0080,            //!< Texture can be used the destination of a blit()
     PROTECTED           = 0x0100,            //!< Texture can be used for protected content
     GEN_MIPMAPPABLE     = 0x0200,            //!< Texture can be used with generateMipmaps()
+    STORAGE             = 0x0400,            //!< Texture can be used as a storage image
     DEFAULT             = UPLOADABLE | SAMPLEABLE,   //!< Default texture usage
     ALL_ATTACHMENTS     = COLOR_ATTACHMENT | DEPTH_ATTACHMENT | STENCIL_ATTACHMENT | SUBPASS_INPUT,   //!< Mask of all attachments
 };

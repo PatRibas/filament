@@ -45,6 +45,10 @@ Texture::InternalFormat Texture::getFormat() const noexcept {
     return downcast(this)->getFormat();
 }
 
+Texture::Usage Texture::getUsage() const noexcept {
+    return downcast(this)->getUsage();
+}
+
 void Texture::setImage(Engine& engine, size_t const level,
         uint32_t const xoffset, uint32_t const yoffset, uint32_t const zoffset,
         uint32_t const width, uint32_t const height, uint32_t const depth,
@@ -92,6 +96,10 @@ bool Texture::isCreationComplete() const noexcept {
 
 bool Texture::isTextureFormatSupported(Engine const& engine, InternalFormat const format) noexcept {
     return FTexture::isTextureFormatSupported(downcast(engine), format);
+}
+
+bool Texture::isImageFormatSupported(Engine const& engine, InternalFormat const format) noexcept {
+    return FTexture::isImageFormatSupported(downcast(engine), format);
 }
 
 bool Texture::isTextureFormatMipmappable(Engine const& engine,

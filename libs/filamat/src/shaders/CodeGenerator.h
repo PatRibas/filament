@@ -151,6 +151,11 @@ public:
             filament::DescriptorSetBindingPoints set,
             MaterialInfo::BufferContainer const& buffers, ShaderStage stage) const;
 
+    // generate storage images
+    utils::io::sstream& generateImages(utils::io::sstream& out,
+            filament::DescriptorSetBindingPoints set,
+            MaterialInfo::ImageContainer const& images, ShaderStage stage) const;
+
     // generate an interface block
     utils::io::sstream& generateBufferInterfaceBlock(utils::io::sstream& out, ShaderStage stage,
             filament::DescriptorSetBindingPoints set,
@@ -207,6 +212,10 @@ public:
         return mUniqueSsboBindingPoint++;
     }
 
+    uint32_t getUniqueImageBindingPoint() const noexcept {
+        return mUniqueImageBindingPoint++;
+    }
+
 private:
     filament::backend::Precision getDefaultPrecision(ShaderStage stage) const;
     filament::backend::Precision getDefaultUniformPrecision() const;
@@ -253,6 +262,7 @@ private:
     mutable uint32_t mUniqueSamplerBindingPoint = 0;
     mutable uint32_t mUniqueUboBindingPoint = 0;
     mutable uint32_t mUniqueSsboBindingPoint = 0;
+    mutable uint32_t mUniqueImageBindingPoint = 0;
 };
 
 } // namespace filamat

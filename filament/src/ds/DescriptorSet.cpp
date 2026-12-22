@@ -94,7 +94,7 @@ void DescriptorSet::commitSlow(DescriptorSetLayout const& layout,
             dsh = mDescriptorSetHandle, descriptors = mDescriptors.data()]
             (backend::descriptor_binding_t const binding) {
         assert_invariant(layout.isValid(binding));
-        if (layout.isSampler(binding)) {
+        if (backend::DescriptorSetLayoutDescriptor::isTexture(layout.getDescriptorType(binding))) {
             driver.updateDescriptorSetTexture(dsh, binding,
                     descriptors[binding].texture.th,
                     descriptors[binding].texture.params);
@@ -117,7 +117,12 @@ void DescriptorSet::commitSlow(DescriptorSetLayout const& layout,
         auto const unsetValidDescriptors = layout.getValidDescriptors() & ~mValid;
         if (UTILS_VERY_UNLIKELY(!unsetValidDescriptors.empty() && !mSetUndefinedParameterWarning)) {
             unsetValidDescriptors.forEachSetBit([&](auto i) {
-                LOG(WARNING) << (layout.isSampler(i) ? "Sampler" : "Buffer") << " descriptor " << i
+                backend::DescriptorType const type = layout.getDescriptorType(i);
+                char const* const kind = layout.isSampler(i) ? "Sampler"
+                        : (backend::DescriptorSetLayoutDescriptor::isStorageImage(type)
+                                  ? "Image"
+                                  : "Buffer");
+                LOG(WARNING) << kind << " descriptor " << i
                         << " of " << mName.c_str() << " is not set. Please report this issue.";
             });
             mSetUndefinedParameterWarning = true;
@@ -211,6 +216,22 @@ void DescriptorSet::setSampler(
     mValid.set(binding, bool(th));
 }
 
+void DescriptorSet::setStorageImage(DescriptorSetLayout const& layout,
+        backend::descriptor_binding_t const binding, backend::Handle<backend::HwTexture> th) {
+    using namespace backend;
+    using DSLD = DescriptorSetLayoutDescriptor;
+
+    DescriptorType const type = layout.getDescriptorType(binding);
+    FILAMENT_CHECK_PRECONDITION(DSLD::isStorageImage(type))
+            << "descriptor " << +binding << " is not a storage image";
+
+    if (mDescriptors[binding].texture.th != th) {
+        mDirty.set(binding);
+    }
+    mDescriptors[binding].texture = { th, {} };
+    mValid.set(binding, bool(th));
+}
+
 DescriptorSet DescriptorSet::duplicate(
         StaticString const name, DescriptorSetLayout const& layout) const noexcept {
     DescriptorSet set{ name, layout };
@@ -250,7 +271,7 @@ bool DescriptorSet::isTextureCompatibleWithDescriptor(
             }
             break;
         case SamplerType::SAMPLER_EXTERNAL:
-            break;
+            return d == DescriptorType::SAMPLER_EXTERNAL;
     }
 
     // check that the descriptor type is compatible with the texture format type
@@ -267,6 +288,11 @@ bool DescriptorSet::isTextureCompatibleWithDescriptor(
             // Depth textures can be used as an unfiltered float sampler
             return t == TextureType::FLOAT || t == TextureType::DEPTH || t == TextureType::DEPTH_STENCIL;
 
+        case DescriptorType::STORAGE_IMAGE_2D_FLOAT:
+        case DescriptorType::STORAGE_IMAGE_2D_ARRAY_FLOAT:
+        case DescriptorType::STORAGE_IMAGE_3D_FLOAT:
+            return t == TextureType::FLOAT;
+
         case DescriptorType::SAMPLER_2D_INT:
         case DescriptorType::SAMPLER_2D_ARRAY_INT:
         case DescriptorType::SAMPLER_CUBE_INT:
@@ -274,6 +300,9 @@ bool DescriptorSet::isTextureCompatibleWithDescriptor(
         case DescriptorType::SAMPLER_3D_INT:
         case DescriptorType::SAMPLER_2D_MS_INT:
         case DescriptorType::SAMPLER_2D_MS_ARRAY_INT:
+        case DescriptorType::STORAGE_IMAGE_2D_INT:
+        case DescriptorType::STORAGE_IMAGE_2D_ARRAY_INT:
+        case DescriptorType::STORAGE_IMAGE_3D_INT:
             return t == TextureType::INT;
 
         case DescriptorType::SAMPLER_2D_UINT:
@@ -283,6 +312,9 @@ bool DescriptorSet::isTextureCompatibleWithDescriptor(
         case DescriptorType::SAMPLER_3D_UINT:
         case DescriptorType::SAMPLER_2D_MS_UINT:
         case DescriptorType::SAMPLER_2D_MS_ARRAY_UINT:
+        case DescriptorType::STORAGE_IMAGE_2D_UINT:
+        case DescriptorType::STORAGE_IMAGE_2D_ARRAY_UINT:
+        case DescriptorType::STORAGE_IMAGE_3D_UINT:
             return t == TextureType::UINT;
 
         case DescriptorType::SAMPLER_2D_DEPTH:

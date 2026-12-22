@@ -96,6 +96,9 @@ public:
     /** @return Whether a backend supports a particular format. */
     static bool isTextureFormatSupported(Engine const& engine, InternalFormat format) noexcept;
 
+    /** @return Whether a backend supports image load/store of a particular format. */
+    static bool isImageFormatSupported(Engine const& engine, InternalFormat format) noexcept;
+
     /** @return Whether a backend supports mipmapping of a particular format. */
     static bool isTextureFormatMipmappable(Engine const& engine, InternalFormat format) noexcept;
 
@@ -406,6 +409,13 @@ public:
      * @return this texture InternalFormat as set by Builder::format().
      */
     InternalFormat getFormat() const noexcept;
+
+    /**
+     * Return this texture Usage flags as set by Builder::usage().
+     * @return this texture Usage flags as set by Builder::usage().
+     */
+    UTILS_NOAPIGEN
+    Usage getUsage() const noexcept;
 
     /**
      * Updates a sub-image of a 3D texture or 2D texture array for a level. Cubemaps are treated

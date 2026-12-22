@@ -320,6 +320,16 @@ void OpenGLProgram::initializeProgramState(OpenGLState& gls, GLuint program,
                 }
                 case DescriptorType::INPUT_ATTACHMENT:
                     break;
+                case DescriptorType::STORAGE_IMAGE_2D_FLOAT:
+                case DescriptorType::STORAGE_IMAGE_2D_INT:
+                case DescriptorType::STORAGE_IMAGE_2D_UINT:
+                case DescriptorType::STORAGE_IMAGE_2D_ARRAY_FLOAT:
+                case DescriptorType::STORAGE_IMAGE_2D_ARRAY_INT:
+                case DescriptorType::STORAGE_IMAGE_2D_ARRAY_UINT:
+                case DescriptorType::STORAGE_IMAGE_3D_FLOAT:
+                case DescriptorType::STORAGE_IMAGE_3D_INT:
+                case DescriptorType::STORAGE_IMAGE_3D_UINT:
+                    break;
             }
         }
         CHECK_GL_ERROR()

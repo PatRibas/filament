@@ -983,6 +983,15 @@ const char* toString(DescriptorType type) {
         DESCRIPTOR_TYPE_CASE(UNIFORM_BUFFER)
         DESCRIPTOR_TYPE_CASE(SHADER_STORAGE_BUFFER)
         DESCRIPTOR_TYPE_CASE(INPUT_ATTACHMENT)
+        DESCRIPTOR_TYPE_CASE(STORAGE_IMAGE_2D_FLOAT)
+        DESCRIPTOR_TYPE_CASE(STORAGE_IMAGE_2D_INT)
+        DESCRIPTOR_TYPE_CASE(STORAGE_IMAGE_2D_UINT)
+        DESCRIPTOR_TYPE_CASE(STORAGE_IMAGE_2D_ARRAY_FLOAT)
+        DESCRIPTOR_TYPE_CASE(STORAGE_IMAGE_2D_ARRAY_INT)
+        DESCRIPTOR_TYPE_CASE(STORAGE_IMAGE_2D_ARRAY_UINT)
+        DESCRIPTOR_TYPE_CASE(STORAGE_IMAGE_3D_FLOAT)
+        DESCRIPTOR_TYPE_CASE(STORAGE_IMAGE_3D_INT)
+        DESCRIPTOR_TYPE_CASE(STORAGE_IMAGE_3D_UINT)
     }
 #undef DESCRIPTOR_TYPE_CASE
     return "UNKNOWN";
@@ -1421,6 +1430,10 @@ void MetalDriver::getPlatformSync(Handle<HwSync> sh, CallbackHandler* handler,
 
 bool MetalDriver::isTextureFormatSupported(TextureFormat format) {
     return MetalTexture::decidePixelFormat(mContext, format) != MTLPixelFormatInvalid;
+}
+
+bool MetalDriver::isImageFormatSupported(TextureFormat format) {
+    return false;
 }
 
 bool MetalDriver::isTextureSwizzleSupported() {
