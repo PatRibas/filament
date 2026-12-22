@@ -169,6 +169,7 @@ private:
     static void compileShaders(OpenGLContext& context, Program::ShaderSource shadersSource,
             utils::FixedCapacityVector<Program::SpecializationConstant> const&
                     specializationConstants,
+            math::uint3 computeGroupSize,
             bool multiview, program_token_t const& token);
 
     // Check if the shader compilation is completed. You may want to call this when the extension

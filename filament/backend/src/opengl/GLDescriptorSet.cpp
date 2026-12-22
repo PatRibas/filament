@@ -51,7 +51,8 @@ namespace filament::backend {
 GLDescriptorSet::GLDescriptorSet(OpenGLState& gl, DescriptorSetLayoutHandle dslh,
         GLDescriptorSetLayout const* layout)
         : descriptors(layout->descriptors.empty() ? 0 : layout->maxDescriptorBinding + 1),
-          dslh(std::move(dslh)) {
+          dslh(std::move(dslh)),
+          hasSyncDescriptors(0) {
 
     // We have allocated enough storage for all descriptors. Now allocate the empty descriptor
     // themselves.
@@ -67,6 +68,17 @@ GLDescriptorSet::GLDescriptorSet(OpenGLState& gl, DescriptorSetLayoutHandle dslh
             case DescriptorType::UNIFORM_BUFFER:
             case DescriptorType::SHADER_STORAGE_BUFFER: {
                 bool const isSsbo = entry.type == DescriptorType::SHADER_STORAGE_BUFFER;
+                uint8_t accessFlags = ACCESS_READ;
+                if (isSsbo) {
+                    hasSyncDescriptors = 1;
+                    accessFlags = 0;
+                    if (!any(entry.flags & DescriptorFlags::WRITE_ONLY)) {
+                        accessFlags |= ACCESS_READ;
+                    }
+                    if (!any(entry.flags & DescriptorFlags::READ_ONLY)) {
+                        accessFlags |= ACCESS_WRITE;
+                    }
+                }
                 bool const dynamicOffset = any(entry.flags & DescriptorFlags::DYNAMIC_OFFSET) &&
                         dynamicBufferCount < CONFIG_UNIFORM_BINDING_COUNT;
                 dynamicBuffers.set(index, dynamicOffset);
@@ -81,9 +93,9 @@ GLDescriptorSet::GLDescriptorSet(OpenGLState& gl, DescriptorSetLayoutHandle dslh
                             : BufferObjectBinding::UNIFORM);
                     if (dynamicOffset) {
                         dynamicBufferCount++;
-                        desc.emplace<DynamicBuffer>(type);
+                        desc.emplace<DynamicBuffer>(type, accessFlags);
                     } else {
-                        desc.emplace<Buffer>(type);
+                        desc.emplace<Buffer>(type, accessFlags);
                     }
                 }
                 break;
@@ -148,6 +160,7 @@ GLDescriptorSet::GLDescriptorSet(OpenGLState& gl, DescriptorSetLayoutHandle dslh
 #else
                 GLenum const access = 0;
 #endif
+                hasSyncDescriptors = 1;
                 GLboolean const layered = is2dTypeDescriptor(entry.type) ? GL_FALSE : GL_TRUE;
                 desc.emplace<StorageImage>(StorageImage{ .access = access, .layered = layered });
                 break;
@@ -156,11 +169,14 @@ GLDescriptorSet::GLDescriptorSet(OpenGLState& gl, DescriptorSetLayoutHandle dslh
     }
 }
 
-void GLDescriptorSet::update(OpenGLState& gl,
-        descriptor_binding_t binding, GLBufferObject* bo, size_t offset, size_t size) noexcept {
+void GLDescriptorSet::update(OpenGLState& gl, descriptor_binding_t binding,
+        BufferObjectHandle boh, GLBufferObject* bo, size_t offset, size_t size) noexcept {
     assert_invariant(binding < descriptors.size());
     if (UTILS_VERY_UNLIKELY(binding >= descriptors.size())) {
         return;
+    }
+    if (bo && any(bo->bindingType & BufferObjectBinding::SHADER_STORAGE)) {
+        hasSyncDescriptors = 1;
     }
     std::visit([=, &gl](auto&& arg) {
         using T = std::decay_t<decltype(arg)>;
@@ -180,6 +196,7 @@ void GLDescriptorSet::update(OpenGLState& gl,
             arg.id = bo ? bo->gl.id : 0;
             arg.offset = uint32_t(offset);
             arg.size = uint32_t(size);
+            arg.handle = boh;
             assert_invariant(arg.id || (!arg.size && !offset));
         } else if constexpr (std::is_same_v<T, BufferGLES2>) {
             arg.bo = bo;
@@ -200,6 +217,9 @@ void GLDescriptorSet::update(OpenGLState& gl, HandleAllocatorGL& handleAllocator
     assert_invariant(binding < descriptors.size());
     if (UTILS_VERY_UNLIKELY(binding >= descriptors.size())) {
         return;
+    }
+    if (t && any(t->usage & TextureUsage::STORAGE)) {
+        hasSyncDescriptors = 1;
     }
     std::visit([=, &gl](auto&& arg) mutable {
         using T = std::decay_t<decltype(arg)>;
@@ -488,6 +508,127 @@ void GLDescriptorSet::bind(
         }, entry.desc);
     });
     CHECK_GL_ERROR()
+}
+
+template<typename Fn>
+void GLDescriptorSet::forEachActiveDescriptor(
+        OpenGLProgram const& p, descriptor_set_t set, Fn&& fn) const noexcept {
+    assert_invariant(descriptors.size() <= utils::bitset64::BIT_COUNT);
+    utils::bitset64 activeDescriptorBindings = p.getActiveDescriptors(set);
+    uint64_t const existingBindings = descriptors.size() >= utils::bitset64::BIT_COUNT
+            ? ~uint64_t(0) : (uint64_t(1) << descriptors.size()) - uint64_t(1);
+    activeDescriptorBindings &= utils::bitset64{ existingBindings };
+    activeDescriptorBindings.forEachSetBit([this, &fn](size_t const binding) {
+        if (UTILS_LIKELY(binding < descriptors.size())) {
+            std::visit([binding, &fn](auto const& arg) { fn(binding, arg); },
+                    descriptors[binding].desc);
+        }
+    });
+}
+
+GLbitfield GLDescriptorSet::evaluateBarriers(OpenGLDriver& driver,
+        OpenGLProgram const& p, descriptor_set_t set) const noexcept {
+    GLbitfield needed = 0;
+#if defined(BACKEND_OPENGL_LEVEL_GLES31)
+    forEachActiveDescriptor(p, set, [&driver, &p, set, &needed](size_t binding, auto const& arg) {
+        using T = std::decay_t<decltype(arg)>;
+        if constexpr (std::is_same_v<T, Buffer> || std::is_same_v<T, DynamicBuffer>) {
+            BufferObjectHandle boh = arg.handle;
+            if (boh && driver.is_valid(boh) && UTILS_VERY_LIKELY(p.isBuffer(set, binding))) {
+                GLBufferObject const* const bo = driver.handle_cast<GLBufferObject const*>(boh);
+                if (any(bo->bindingType & BufferObjectBinding::SHADER_STORAGE)) {
+                    if (arg.accessFlags & ACCESS_READ) {
+                        GLbitfield const readBit = (arg.target == GL_UNIFORM_BUFFER)
+                                ? GL_UNIFORM_BARRIER_BIT
+                                : GL_SHADER_STORAGE_BARRIER_BIT;
+                        needed |= bo->barrierState.pendingBarriers & readBit;
+                    }
+                    if (arg.accessFlags & ACCESS_WRITE) {
+                        if (bo->barrierState.pendingBarriers ||
+                                bo->barrierState.hasUnbarriedRead) {
+                            needed |= GL_SHADER_STORAGE_BARRIER_BIT;
+                        }
+                    }
+                }
+            }
+        } else if constexpr (std::is_same_v<T, Sampler> ||
+                             std::is_same_v<T, SamplerWithAnisotropyWorkaround> ||
+                             std::is_same_v<T, SamplerGLES2>) {
+            TextureHandle th = arg.handle;
+            if (th && driver.is_valid(th) && UTILS_LIKELY(p.isSampler(set, binding))) {
+                GLTexture const* const t = driver.handle_cast<GLTexture const*>(th);
+                if (any(t->usage & TextureUsage::STORAGE)) {
+                    needed |= driver.getTexturePendingBarriers(t) & GL_TEXTURE_FETCH_BARRIER_BIT;
+                }
+            }
+        } else if constexpr (std::is_same_v<T, StorageImage>) {
+            TextureHandle th = arg.handle;
+            if (th && driver.is_valid(th) && UTILS_LIKELY(p.isStorageImage(set, binding))) {
+                GLTexture const* const t = driver.handle_cast<GLTexture const*>(th);
+                GLbitfield const pending = driver.getTexturePendingBarriers(t);
+                if (arg.access != GL_WRITE_ONLY) {
+                    needed |= pending & GL_SHADER_IMAGE_ACCESS_BARRIER_BIT;
+                }
+                if (arg.access != GL_READ_ONLY) {
+                    if (pending || driver.getTextureHasUnbarriedRead(t)) {
+                        needed |= GL_SHADER_IMAGE_ACCESS_BARRIER_BIT;
+                    }
+                }
+            }
+        }
+    });
+#else
+    (void)driver;
+    (void)p;
+    (void)set;
+#endif
+    return needed;
+}
+
+void GLDescriptorSet::recordAccesses(OpenGLDriver& driver,
+        OpenGLProgram const& p, descriptor_set_t set) const noexcept {
+#if defined(BACKEND_OPENGL_LEVEL_GLES31)
+    forEachActiveDescriptor(p, set, [&driver, &p, set](size_t binding, auto const& arg) {
+        using T = std::decay_t<decltype(arg)>;
+        if constexpr (std::is_same_v<T, Buffer> || std::is_same_v<T, DynamicBuffer>) {
+            BufferObjectHandle boh = arg.handle;
+            if (boh && driver.is_valid(boh) && UTILS_VERY_LIKELY(p.isBuffer(set, binding))) {
+                GLBufferObject* const bo = driver.handle_cast<GLBufferObject*>(boh);
+                if (any(bo->bindingType & BufferObjectBinding::SHADER_STORAGE)) {
+                    if (arg.accessFlags & ACCESS_WRITE) {
+                        driver.markBufferWritten(bo);
+                    } else if (arg.accessFlags & ACCESS_READ) {
+                        driver.markBufferRead(bo);
+                    }
+                }
+            }
+        } else if constexpr (std::is_same_v<T, Sampler> ||
+                             std::is_same_v<T, SamplerWithAnisotropyWorkaround> ||
+                             std::is_same_v<T, SamplerGLES2>) {
+            TextureHandle th = arg.handle;
+            if (th && driver.is_valid(th) && UTILS_LIKELY(p.isSampler(set, binding))) {
+                GLTexture* const t = driver.handle_cast<GLTexture*>(th);
+                if (any(t->usage & TextureUsage::STORAGE)) {
+                    driver.markTextureRead(t);
+                }
+            }
+        } else if constexpr (std::is_same_v<T, StorageImage>) {
+            TextureHandle th = arg.handle;
+            if (th && driver.is_valid(th) && UTILS_LIKELY(p.isStorageImage(set, binding))) {
+                GLTexture* const t = driver.handle_cast<GLTexture*>(th);
+                if (arg.access != GL_READ_ONLY) {
+                    driver.markTextureWritten(t);
+                } else {
+                    driver.markTextureRead(t);
+                }
+            }
+        }
+    });
+#else
+    (void)driver;
+    (void)p;
+    (void)set;
+#endif
 }
 
 void GLDescriptorSet::validate(HandleAllocatorGL& allocator,

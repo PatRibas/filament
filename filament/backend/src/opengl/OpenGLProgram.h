@@ -32,7 +32,9 @@
 #include <utils/FixedCapacityVector.h>
 #include <utils/Slice.h>
 
+#include <array>
 #include <limits>
+#include <utility>
 
 #include <stddef.h>
 #include <stdint.h>
@@ -42,8 +44,9 @@ namespace filament::backend {
 class OpenGLDriver;
 
 struct PushConstantBundle {
-    utils::Slice<const std::pair<GLint, ConstantType>> vertexConstants;
-    utils::Slice<const std::pair<GLint, ConstantType>> fragmentConstants;
+    std::array<utils::Slice<const std::pair<GLint, ConstantType>>, Program::SHADER_TYPE_COUNT>
+            stages;
+    auto const& operator[](size_t const stage) const noexcept { return stages[stage]; }
 };
 
 class OpenGLProgram : public HwProgram {
@@ -107,12 +110,14 @@ public:
             uint16_t age, uint32_t offset) const noexcept;
     void setRec709ColorSpace(bool rec709) const noexcept;
 
-    PushConstantBundle getPushConstants() {
-        auto fragBegin = mPushConstants.begin() + mPushConstantFragmentStageOffset;
-        return {
-                .vertexConstants = { mPushConstants.begin(), fragBegin },
-                .fragmentConstants = { fragBegin, mPushConstants.end() },
-        };
+    PushConstantBundle getPushConstants() const noexcept {
+        auto const fragBegin = mPushConstants.begin() + mPushConstantFragmentStageOffset;
+        auto const compBegin = mPushConstants.begin() + mPushConstantComputeStageOffset;
+        return {{
+                utils::Slice{ mPushConstants.begin(), fragBegin },
+                utils::Slice{ fragBegin, compBegin },
+                utils::Slice{ compBegin, mPushConstants.end() },
+        }};
     }
 
 private:
@@ -142,10 +147,11 @@ private:
         mutable uint32_t offset = 0;
     };
     UniformsRecord const* mUniformsRecords = nullptr;
-    GLint mRec709Location : 24;     // 4 bytes
+    GLint mRec709Location : 16;     // 2 bytes
 
-    // Push constant array offset for fragment stage constants.
-    GLint mPushConstantFragmentStageOffset : 8;      // 1 byte
+    // Push constant array offsets for fragment and compute stage constants.
+    uint8_t mPushConstantFragmentStageOffset = 0;   // 1 byte
+    uint8_t mPushConstantComputeStageOffset = 0;    // 1 byte
 
 public:
     struct {

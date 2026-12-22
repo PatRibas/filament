@@ -389,7 +389,8 @@ void ShaderCompilerService::compileProgram(
                         // a normal compilation/linking process is performed.
                         if (!tryRetrievingProgram(mBlobCache, mDriver.mPlatform, program, token)) {
                             compileShaders(gl, std::move(program.getShadersSource()),
-                                    program.getSpecializationConstants(), program.isMultiview(),
+                                    program.getSpecializationConstants(),
+                                    program.getComputeGroupSize(), program.isMultiview(),
                                     token);
                             linkProgram(gl, token);
                             // Check status of program linking. If it failed, errors will be logged.
@@ -435,7 +436,8 @@ void ShaderCompilerService::compileProgram(
             // a normal compilation/linking process is performed.
             if (!tryRetrievingProgram(mBlobCache, mDriver.mPlatform, program, token)) {
                 compileShaders(gl, std::move(program.getShadersSource()),
-                        program.getSpecializationConstants(), program.isMultiview(), token);
+                        program.getSpecializationConstants(), program.getComputeGroupSize(),
+                        program.isMultiview(), token);
 
                 runAtNextTick(priority, token, [this, token](Job const&) {
                     assert_invariant(mMode != Mode::THREAD_POOL);
@@ -771,6 +773,7 @@ void ShaderCompilerService::cancelPendingSynchronousProgram(program_token_t cons
 /* static */ void ShaderCompilerService::compileShaders(OpenGLContext& context,
         Program::ShaderSource shadersSource,
         FixedCapacityVector<Program::SpecializationConstant> const& specializationConstants,
+        math::uint3 const computeGroupSize,
         bool multiview, program_token_t const& token) {
     FILAMENT_TRACING_CALL(FILAMENT_TRACING_CATEGORY_FILAMENT);
 
@@ -793,6 +796,14 @@ void ShaderCompilerService::cancelPendingSynchronousProgram(program_token_t cons
                                : 2;
     for (size_t id = 0; id < specializationConstants.size(); id++) {
         appendSpecConstantString(specializationConstantString, id, specializationConstants[id]);
+    }
+    if (computeGroupSize.x > 0 && computeGroupSize.y > 0 && computeGroupSize.z > 0) {
+        appendSpecConstantString(specializationConstantString,
+                Program::COMPUTE_GROUP_SIZE_SPEC_ID_X, computeGroupSize.x);
+        appendSpecConstantString(specializationConstantString,
+                Program::COMPUTE_GROUP_SIZE_SPEC_ID_Y, computeGroupSize.y);
+        appendSpecConstantString(specializationConstantString,
+                Program::COMPUTE_GROUP_SIZE_SPEC_ID_Z, computeGroupSize.z);
     }
     if (!specializationConstantString.empty()) {
         specializationConstantString += '\n';

@@ -80,6 +80,7 @@ PFNGLFRAMEBUFFERTEXTUREMULTISAMPLEMULTIVIEWOVRPROC glFramebufferTextureMultisamp
 // use getProcAddress for ES3.1 and above entry points.
 PFNGLDISPATCHCOMPUTEPROC glDispatchCompute;
 PFNGLBINDIMAGETEXTUREPROC glBindImageTexture;
+PFNGLMEMORYBARRIERPROC glMemoryBarrier;
 PFNGLGETPROGRAMRESOURCEINDEXPROC glGetProgramResourceIndex;
 PFNGLGETPROGRAMRESOURCEIVPROC glGetProgramResourceiv;
 #endif
@@ -137,6 +138,7 @@ void importGLESExtensionsEntryPoints() {
 #if defined(__ANDROID__) && !defined(FILAMENT_SILENCE_NOT_SUPPORTED_BY_ES2)
         getProcAddress(glDispatchCompute, "glDispatchCompute");
         getProcAddress(glBindImageTexture, "glBindImageTexture");
+        getProcAddress(glMemoryBarrier, "glMemoryBarrier");
         getProcAddress(glGetProgramResourceIndex, "glGetProgramResourceIndex");
         getProcAddress(glGetProgramResourceiv, "glGetProgramResourceiv");
 #endif

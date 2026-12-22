@@ -145,7 +145,8 @@ public:
 #if defined(BACKEND_OPENGL_LEVEL_GLES31)
 #   if defined(__ANDROID__) && !defined(FILAMENT_SILENCE_NOT_SUPPORTED_BY_ES2)
         if (!glext::glDispatchCompute || !glext::glBindImageTexture ||
-                !glext::glGetProgramResourceIndex || !glext::glGetProgramResourceiv) {
+                !glext::glMemoryBarrier || !glext::glGetProgramResourceIndex ||
+                !glext::glGetProgramResourceiv) {
             return false;
         }
 #   endif
@@ -169,6 +170,8 @@ public:
         GLint max_combined_shader_storage_blocks;
         GLint max_combined_texture_image_units;
         GLint max_compute_shader_storage_blocks;
+        GLint max_compute_texture_image_units;
+        GLint max_compute_work_group_count[3];
         GLint max_draw_buffers;
         GLint max_fragment_shader_storage_blocks;
         GLint max_image_units;

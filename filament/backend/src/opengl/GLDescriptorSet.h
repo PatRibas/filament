@@ -54,8 +54,8 @@ struct GLDescriptorSet : public HwDescriptorSet {
             GLDescriptorSetLayout const* layout);
 
     // update a buffer descriptor in the set
-    void update(OpenGLState& gl,
-            descriptor_binding_t binding, GLBufferObject* bo, size_t offset, size_t size) noexcept;
+    void update(OpenGLState& gl, descriptor_binding_t binding,
+            BufferObjectHandle boh, GLBufferObject* bo, size_t offset, size_t size) noexcept;
 
     // update a sampler descriptor in the set
     void update(OpenGLState& gl, HandleAllocatorGL& handleAllocator,
@@ -68,13 +68,28 @@ struct GLDescriptorSet : public HwDescriptorSet {
             OpenGLProgram const& p,
             descriptor_set_t set, uint32_t const* offsets, bool offsetsOnly) const noexcept;
 
+    GLbitfield evaluateBarriers(OpenGLDriver& driver,
+            OpenGLProgram const& p, descriptor_set_t set) const noexcept;
+
+    void recordAccesses(OpenGLDriver& driver,
+            OpenGLProgram const& p, descriptor_set_t set) const noexcept;
+
     uint32_t getDynamicBufferCount() const noexcept {
         return dynamicBufferCount;
+    }
+
+    bool hasSyncResources() const noexcept {
+        return hasSyncDescriptors != 0;
     }
 
     void validate(HandleAllocatorGL& allocator, DescriptorSetLayoutHandle pipelineLayout) const;
 
 private:
+    template<typename Fn>
+    void forEachActiveDescriptor(OpenGLProgram const& p, descriptor_set_t set, Fn&& fn) const noexcept;
+    static constexpr uint8_t ACCESS_READ = 0x1;
+    static constexpr uint8_t ACCESS_WRITE = 0x2;
+
     // a Buffer Descriptor such as SSBO or UBO with static offset
     struct Buffer {
         // Workaround: we cannot define the following as Buffer() = default because one of our
@@ -82,21 +97,27 @@ private:
         // will be considered a deleted constructor.
         Buffer() {}
 
-        explicit Buffer(GLenum target) noexcept : target(target) {}
+        explicit Buffer(GLenum target, uint8_t accessFlags = 0) noexcept
+                : target(target), accessFlags(accessFlags) {}
         GLenum target = 0;                      // 4
         GLuint id = 0;                          // 4
         uint32_t offset = 0;                    // 4
         uint32_t size = 0;                      // 4
+        BufferObjectHandle handle;              // 4
+        uint8_t accessFlags = 0;                // 1
     };
 
     // a Buffer Descriptor such as SSBO or UBO with dynamic offset
     struct DynamicBuffer {
         DynamicBuffer() = default;
-        explicit DynamicBuffer(GLenum target) noexcept : target(target) { }
+        explicit DynamicBuffer(GLenum target, uint8_t accessFlags = 0) noexcept
+                : target(target), accessFlags(accessFlags) { }
         GLenum target = 0;                      // 4
         GLuint id = 0;                          // 4
         uint32_t offset = 0;                    // 4
         uint32_t size = 0;                      // 4
+        BufferObjectHandle handle;              // 4
+        uint8_t accessFlags = 0;                // 1
     };
 
     // a UBO descriptor for ES2
@@ -154,6 +175,7 @@ private:
     utils::bitset64 dynamicBuffers;                         // 8
     DescriptorSetLayoutHandle dslh;                         // 4
     uint8_t dynamicBufferCount = 0;                         // 1
+    uint8_t hasSyncDescriptors : 1;                         // 1
 };
 static_assert(sizeof(GLDescriptorSet) <= 32);
 

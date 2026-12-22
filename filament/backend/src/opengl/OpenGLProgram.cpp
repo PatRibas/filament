@@ -55,6 +55,7 @@ struct OpenGLProgram::LazyInitializationData {
     Program::BindingUniformsInfo bindingUniformInfo;
     FixedCapacityVector<Program::PushConstant> vertexPushConstants;
     FixedCapacityVector<Program::PushConstant> fragmentPushConstants;
+    FixedCapacityVector<Program::PushConstant> computePushConstants;
 };
 
 namespace {
@@ -101,13 +102,14 @@ constexpr uint32_t getUniformWordCount(UniformType const type) noexcept {
 OpenGLProgram::OpenGLProgram() noexcept = default;
 
 OpenGLProgram::OpenGLProgram(OpenGLDriver& gld, Program&& program) noexcept
-        : HwProgram(std::move(program.getName())), mRec709Location(-1), mPushConstantFragmentStageOffset(0) {
+        : HwProgram(std::move(program.getName())), mRec709Location(-1) {
     auto* const lazyInitializationData = new(std::nothrow) LazyInitializationData();
     if (UTILS_UNLIKELY(gld.getContext().isES2())) {
         lazyInitializationData->bindingUniformInfo = std::move(program.getBindingUniformInfo());
     }
     lazyInitializationData->vertexPushConstants = std::move(program.getPushConstants(ShaderStage::VERTEX));
     lazyInitializationData->fragmentPushConstants = std::move(program.getPushConstants(ShaderStage::FRAGMENT));
+    lazyInitializationData->computePushConstants = std::move(program.getPushConstants(ShaderStage::COMPUTE));
     lazyInitializationData->descriptorBindings = std::move(program.getDescriptorBindings());
 
     ShaderCompilerService& compiler = gld.getShaderCompilerService();
@@ -393,11 +395,15 @@ void OpenGLProgram::initializeProgramState(OpenGLState& gls, GLuint program,
 
     auto& vertexConstants = lazyInitializationData.vertexPushConstants;
     auto& fragmentConstants = lazyInitializationData.fragmentPushConstants;
+    auto& computeConstants = lazyInitializationData.computePushConstants;
 
-    size_t const totalConstantCount = vertexConstants.size() + fragmentConstants.size();
+    size_t const totalConstantCount =
+            vertexConstants.size() + fragmentConstants.size() + computeConstants.size();
     if (totalConstantCount > 0) {
+        assert_invariant(totalConstantCount <= std::numeric_limits<uint8_t>::max());
         mPushConstants.reserve(totalConstantCount);
-        mPushConstantFragmentStageOffset = vertexConstants.size();
+        mPushConstantFragmentStageOffset = uint8_t(vertexConstants.size());
+        mPushConstantComputeStageOffset = uint8_t(vertexConstants.size() + fragmentConstants.size());
         auto const transformAndAdd = [&](Program::PushConstant const& constant) {
             if (!constant.name.empty()) {
                 GLint const loc = glGetUniformLocation(program, constant.name.c_str());
@@ -410,6 +416,7 @@ void OpenGLProgram::initializeProgramState(OpenGLState& gls, GLuint program,
         };
         std::for_each(vertexConstants.cbegin(), vertexConstants.cend(), transformAndAdd);
         std::for_each(fragmentConstants.cbegin(), fragmentConstants.cend(), transformAndAdd);
+        std::for_each(computeConstants.cbegin(), computeConstants.cend(), transformAndAdd);
     }
 }
 

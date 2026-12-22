@@ -26,6 +26,15 @@
 
 namespace filament::backend {
 
+struct GLBarrierState {
+    GLBarrierState() noexcept
+            : pendingBarriers(0), hasUnbarriedRead(0), inDirtyList(0) {}
+    uint16_t pendingBarriers : 14;
+    uint16_t hasUnbarriedRead : 1;
+    uint16_t inDirtyList : 1;
+};
+static_assert(sizeof(GLBarrierState) == sizeof(uint16_t));
+
 struct GLBufferObject : public HwBufferObject {
     using HwBufferObject::HwBufferObject;
     GLBufferObject(uint32_t size,
@@ -44,8 +53,10 @@ struct GLBufferObject : public HwBufferObject {
     BufferObjectBinding bindingType     : 4;
     uint8_t mappingCount = 0;
     uint16_t age = 0;
+    GLBarrierState barrierState;
 
 };
+static_assert(sizeof(GLBufferObject) <= 32);
 
 } // namespace filament::backend
 

@@ -130,6 +130,8 @@ public:
                 : HwVertexBuffer(vertexCount, async), vbih(vbih) {
         }
         Handle<HwVertexBufferInfo> vbih;
+        utils::bitset<uint16_t> storageBufferSlots{};
+        std::array<BufferObjectHandle, MAX_VERTEX_ATTRIBUTE_COUNT> bufferObjects{};
         struct {
             // 4 * MAX_VERTEX_ATTRIBUTE_COUNT bytes
             std::array<GLuint, MAX_VERTEX_ATTRIBUTE_COUNT> buffers{};
@@ -343,6 +345,7 @@ private:
         return mHandleAllocator.handle_cast<Dp, B>(handle);
     }
 
+    friend struct filament::backend::GLDescriptorSet;
     friend class OpenGLProgram;
     friend class ShaderCompilerService;
 
@@ -440,6 +443,32 @@ private:
     bool mValidProgram = false;
     utils::bitset8 mInvalidDescriptorSetBindings;
     utils::bitset8 mInvalidDescriptorSetBindingOffsets;
+    utils::bitset8 mSyncDescriptorSets;
+    std::vector<GLBufferObject*> mDirtyBuffers;
+    std::vector<GLTexture*> mDirtyTextures;
+    std::vector<GLTextureRef*> mDirtyTextureRefs;
+
+    bool hasDirtyTextures() const noexcept {
+        return !mDirtyTextures.empty() || !mDirtyTextureRefs.empty();
+    }
+    GLBarrierState& getTextureBarrierState(GLTexture* t) noexcept;
+    GLBarrierState const& getTextureBarrierState(GLTexture const* t) noexcept;
+    void markTextureDirty(GLTexture* t, GLBarrierState& state);
+    GLbitfield getTexturePendingBarriers(GLTexture const* t) noexcept;
+    bool getTextureHasUnbarriedRead(GLTexture const* t) noexcept;
+    void markBufferRead(GLBufferObject* bo);
+    void markBufferWritten(GLBufferObject* bo);
+    void markTextureRead(GLTexture* t);
+    void markTextureWritten(GLTexture* t);
+    void markTextureFramebufferWritten(GLTexture* t);
+    void removeDirtyBuffer(GLBufferObject* bo) noexcept;
+    void removeDirtyTexture(GLTexture* t) noexcept;
+    void removeDirtyTextureRef(GLTextureRef* ref) noexcept;
+    void emitMemoryBarrier(GLbitfield barriers) noexcept;
+    GLbitfield evaluateBoundDescriptorSetBarriers(OpenGLProgram const& program) noexcept;
+    void recordBoundDescriptorSetAccesses(OpenGLProgram const& program);
+    void syncDrawBarriers(GLVertexBuffer const* vb) noexcept;
+    void recordDrawAccesses(GLVertexBuffer const* vb);
     void updateDescriptors(utils::bitset8 invalidDescriptorSets) noexcept;
 
     struct {
@@ -498,6 +527,8 @@ private:
     bool mRec709OutputColorspace = false;
 
     PushConstantBundle* mCurrentPushConstants = nullptr;
+    std::array<PushConstantVariant, MAX_PUSH_CONSTANT_COUNT> mComputePushConstants{};
+    utils::bitset32 mSetComputePushConstants{};
     PipelineLayout::SetLayout mCurrentSetLayout;
 
     JobQueue::Ptr mJobQueue;

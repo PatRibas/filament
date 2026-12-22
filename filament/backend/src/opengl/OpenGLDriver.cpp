@@ -420,6 +420,11 @@ void OpenGLDriver::terminate() {
 
     delete mCurrentPushConstants;
     mCurrentPushConstants = nullptr;
+    mComputePushConstants = {};
+    mSetComputePushConstants.reset();
+    mDirtyBuffers.clear();
+    mDirtyTextures.clear();
+    mDirtyTextureRefs.clear();
 
     // Flush all pending asynchronous tasks. Some tasks may end up posting follow-up operations to
     // the `ServiceThread` (e.g., via CountdownCallbackHandler or any user-provided handlers). So we
@@ -482,9 +487,286 @@ void OpenGLDriver::bindSampler(GLuint const unit, GLuint const sampler) noexcept
     getBackendState().bindSampler(unit, sampler);
 }
 
+namespace {
+bool matchesConstantType(ConstantType const type, PushConstantVariant const& value) noexcept {
+    if (std::holds_alternative<bool>(value)) {
+        return type == ConstantType::BOOL;
+    }
+    if (std::holds_alternative<float>(value)) {
+        return type == ConstantType::FLOAT;
+    }
+    return type == ConstantType::INT;
+}
+
+void setUniformPushConstant(std::pair<GLint, ConstantType> const& entry,
+        PushConstantVariant const& value) noexcept {
+    auto const& [location, type] = entry;
+    if (location < 0) {
+        return;
+    }
+    assert_invariant(matchesConstantType(type, value));
+    if (std::holds_alternative<bool>(value)) {
+        // This must be the 'ui' version of glUniform1 due to a crash on M-series macbooks.
+        glUniform1ui(location, std::get<bool>(value) ? 1 : 0);
+    } else if (std::holds_alternative<float>(value)) {
+        glUniform1f(location, std::get<float>(value));
+    } else {
+        glUniform1i(location, std::get<int>(value));
+    }
+}
+#if defined(BACKEND_OPENGL_LEVEL_GLES31)
+static constexpr GLbitfield kValidGLES31Barriers =
+        GL_VERTEX_ATTRIB_ARRAY_BARRIER_BIT |
+        GL_ELEMENT_ARRAY_BARRIER_BIT |
+        GL_UNIFORM_BARRIER_BIT |
+        GL_TEXTURE_FETCH_BARRIER_BIT |
+        GL_SHADER_IMAGE_ACCESS_BARRIER_BIT |
+        GL_COMMAND_BARRIER_BIT |
+        GL_PIXEL_BUFFER_BARRIER_BIT |
+        GL_TEXTURE_UPDATE_BARRIER_BIT |
+        GL_BUFFER_UPDATE_BARRIER_BIT |
+        GL_FRAMEBUFFER_BARRIER_BIT |
+        GL_TRANSFORM_FEEDBACK_BARRIER_BIT |
+        GL_ATOMIC_COUNTER_BARRIER_BIT |
+        GL_SHADER_STORAGE_BARRIER_BIT;
+
+static inline uint16_t getBufferConsumerBarrierBits(GLBufferObject const* const bo) noexcept {
+    GLbitfield bits = GL_SHADER_STORAGE_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT;
+    if (any(bo->bindingType & BufferObjectBinding::VERTEX)) {
+        bits |= GL_VERTEX_ATTRIB_ARRAY_BARRIER_BIT;
+    }
+    if (any(bo->bindingType & BufferObjectBinding::UNIFORM)) {
+        bits |= GL_UNIFORM_BARRIER_BIT;
+    }
+    return uint16_t(bits);
+}
+
+static inline uint16_t getTextureConsumerBarrierBits(GLTexture const* const t) noexcept {
+    // Include GL_FRAMEBUFFER_BARRIER_BIT on all storage textures so OpenGLDriver::readTexture
+    // (which reads via a temporary FBO even when SAMPLEABLE/ALL_ATTACHMENTS are unset) sees prior
+    // imageStore writes; beginRenderPass only consumes GL_FRAMEBUFFER_BARRIER_BIT on attached FBO
+    // targets.
+    GLbitfield bits = GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_UPDATE_BARRIER_BIT |
+            GL_FRAMEBUFFER_BARRIER_BIT;
+    if (any(t->usage & TextureUsage::SAMPLEABLE)) {
+        bits |= GL_TEXTURE_FETCH_BARRIER_BIT;
+    }
+    return uint16_t(bits);
+}
+#endif
+
+} // anonymous namespace
+
+GLBarrierState& OpenGLDriver::getTextureBarrierState(GLTexture* const t) noexcept {
+    return UTILS_UNLIKELY(t->ref) ? handle_cast<GLTextureRef*>(t->ref)->barrierState
+                                  : t->barrierState;
+}
+
+GLBarrierState const& OpenGLDriver::getTextureBarrierState(GLTexture const* const t) noexcept {
+    return UTILS_UNLIKELY(t->ref) ? handle_cast<GLTextureRef const*>(t->ref)->barrierState
+                                  : t->barrierState;
+}
+
+void OpenGLDriver::markTextureDirty(GLTexture* const t, GLBarrierState& state) {
+    if (!state.inDirtyList) {
+        state.inDirtyList = 1;
+        if (UTILS_UNLIKELY(t->ref)) {
+            mDirtyTextureRefs.push_back(handle_cast<GLTextureRef*>(t->ref));
+        } else {
+            mDirtyTextures.push_back(t);
+        }
+    }
+}
+
+GLbitfield OpenGLDriver::getTexturePendingBarriers(GLTexture const* const t) noexcept {
+    return getTextureBarrierState(t).pendingBarriers;
+}
+
+bool OpenGLDriver::getTextureHasUnbarriedRead(GLTexture const* const t) noexcept {
+    return getTextureBarrierState(t).hasUnbarriedRead != 0;
+}
+
+void OpenGLDriver::markBufferRead(GLBufferObject* const bo) {
+#if defined(BACKEND_OPENGL_LEVEL_GLES31)
+    bo->barrierState.hasUnbarriedRead = 1;
+    if (!bo->barrierState.inDirtyList) {
+        bo->barrierState.inDirtyList = 1;
+        mDirtyBuffers.push_back(bo);
+    }
+#else
+    (void)bo;
+#endif
+}
+
+void OpenGLDriver::markBufferWritten(GLBufferObject* const bo) {
+#if defined(BACKEND_OPENGL_LEVEL_GLES31)
+    bo->barrierState.pendingBarriers |= getBufferConsumerBarrierBits(bo);
+    bo->barrierState.hasUnbarriedRead = 0;
+    if (!bo->barrierState.inDirtyList) {
+        bo->barrierState.inDirtyList = 1;
+        mDirtyBuffers.push_back(bo);
+    }
+#else
+    (void)bo;
+#endif
+}
+
+void OpenGLDriver::markTextureRead(GLTexture* const t) {
+#if defined(BACKEND_OPENGL_LEVEL_GLES31)
+    GLBarrierState& state = getTextureBarrierState(t);
+    state.hasUnbarriedRead = 1;
+    markTextureDirty(t, state);
+#else
+    (void)t;
+#endif
+}
+
+void OpenGLDriver::markTextureWritten(GLTexture* const t) {
+#if defined(BACKEND_OPENGL_LEVEL_GLES31)
+    GLBarrierState& state = getTextureBarrierState(t);
+    state.pendingBarriers |= getTextureConsumerBarrierBits(t);
+    state.hasUnbarriedRead = 0;
+    markTextureDirty(t, state);
+#else
+    (void)t;
+#endif
+}
+
+void OpenGLDriver::markTextureFramebufferWritten(GLTexture* const t) {
+#if defined(BACKEND_OPENGL_LEVEL_GLES31)
+    GLBarrierState& state = getTextureBarrierState(t);
+    state.pendingBarriers |= GL_SHADER_IMAGE_ACCESS_BARRIER_BIT;
+    state.hasUnbarriedRead = 1;
+    markTextureDirty(t, state);
+#else
+    (void)t;
+#endif
+}
+
+void OpenGLDriver::removeDirtyBuffer(GLBufferObject* const bo) noexcept {
+    if (UTILS_UNLIKELY(bo->barrierState.inDirtyList)) {
+        auto const it = std::find(mDirtyBuffers.begin(), mDirtyBuffers.end(), bo);
+        if (it != mDirtyBuffers.end()) {
+            *it = mDirtyBuffers.back();
+            mDirtyBuffers.pop_back();
+        }
+        bo->barrierState = {};
+    }
+}
+
+void OpenGLDriver::removeDirtyTexture(GLTexture* const t) noexcept {
+    if (UTILS_UNLIKELY(t->barrierState.inDirtyList)) {
+        auto const it = std::find(mDirtyTextures.begin(), mDirtyTextures.end(), t);
+        if (it != mDirtyTextures.end()) {
+            *it = mDirtyTextures.back();
+            mDirtyTextures.pop_back();
+        }
+        t->barrierState = {};
+    }
+}
+
+void OpenGLDriver::removeDirtyTextureRef(GLTextureRef* const ref) noexcept {
+    if (UTILS_UNLIKELY(ref->barrierState.inDirtyList)) {
+        auto const it = std::find(mDirtyTextureRefs.begin(), mDirtyTextureRefs.end(), ref);
+        if (it != mDirtyTextureRefs.end()) {
+            *it = mDirtyTextureRefs.back();
+            mDirtyTextureRefs.pop_back();
+        }
+        ref->barrierState = {};
+    }
+}
+
+void OpenGLDriver::emitMemoryBarrier(GLbitfield barriers) noexcept {
+#if defined(BACKEND_OPENGL_LEVEL_GLES31)
+    barriers &= kValidGLES31Barriers;
+    if (!barriers) {
+        return;
+    }
+#if defined(__ANDROID__)
+    using glext::glMemoryBarrier;
+#endif
+    if (mContext.supportsCompute()) {
+        glMemoryBarrier(barriers);
+    }
+
+    size_t outBuf = 0;
+    for (GLBufferObject* const bo : mDirtyBuffers) {
+        bo->barrierState.pendingBarriers &= ~uint16_t(barriers);
+        if (barriers & GL_SHADER_STORAGE_BARRIER_BIT) {
+            bo->barrierState.hasUnbarriedRead = 0;
+        }
+        if (bo->barrierState.pendingBarriers || bo->barrierState.hasUnbarriedRead) {
+            mDirtyBuffers[outBuf++] = bo;
+        } else {
+            bo->barrierState.inDirtyList = 0;
+        }
+    }
+    mDirtyBuffers.resize(outBuf);
+
+    auto const updateTexState = [barriers](GLBarrierState& state) noexcept -> bool {
+        state.pendingBarriers &= ~uint16_t(barriers);
+        if (barriers & GL_SHADER_IMAGE_ACCESS_BARRIER_BIT) {
+            state.hasUnbarriedRead = 0;
+        }
+        if (state.pendingBarriers || state.hasUnbarriedRead) {
+            return true;
+        }
+        state.inDirtyList = 0;
+        return false;
+    };
+
+    size_t outTex = 0;
+    for (GLTexture* const t : mDirtyTextures) {
+        if (updateTexState(t->barrierState)) {
+            mDirtyTextures[outTex++] = t;
+        }
+    }
+    mDirtyTextures.resize(outTex);
+
+    size_t outRef = 0;
+    for (GLTextureRef* const ref : mDirtyTextureRefs) {
+        if (updateTexState(ref->barrierState)) {
+            mDirtyTextureRefs[outRef++] = ref;
+        }
+    }
+    mDirtyTextureRefs.resize(outRef);
+#else
+    (void)barriers;
+#endif
+}
+
+GLbitfield OpenGLDriver::evaluateBoundDescriptorSetBarriers(
+        OpenGLProgram const& program) noexcept {
+    GLbitfield needed = 0;
+    mSyncDescriptorSets.forEachSetBit([this, &program, &needed](size_t const set) {
+        auto const& entry = mBoundDescriptorSets[set];
+        if (entry.dsh) {
+            GLDescriptorSet const* const ds = handle_cast<GLDescriptorSet const*>(entry.dsh);
+            needed |= ds->evaluateBarriers(*this, program, descriptor_set_t(set));
+        }
+    });
+    return needed;
+}
+
+void OpenGLDriver::recordBoundDescriptorSetAccesses(OpenGLProgram const& program) {
+    mSyncDescriptorSets.forEachSetBit([this, &program](size_t const set) {
+        auto const& entry = mBoundDescriptorSets[set];
+        if (entry.dsh) {
+            GLDescriptorSet const* const ds = handle_cast<GLDescriptorSet const*>(entry.dsh);
+            ds->recordAccesses(*this, program, descriptor_set_t(set));
+        }
+    });
+}
+
 void OpenGLDriver::setPushConstant(ShaderStage const stage, uint8_t const index,
         PushConstantVariant const value) {
-    assert_invariant(stage == ShaderStage::VERTEX || stage == ShaderStage::FRAGMENT);
+    assert_invariant(size_t(stage) < Program::SHADER_TYPE_COUNT);
+    if (stage == ShaderStage::COMPUTE) {
+        assert_invariant(index < MAX_PUSH_CONSTANT_COUNT);
+        mComputePushConstants[index] = value;
+        mSetComputePushConstants.set(index);
+        return;
+    }
 
 #if FILAMENT_ENABLE_MATDBG
     if (UTILS_UNLIKELY(!mValidProgram)) {
@@ -492,35 +774,9 @@ void OpenGLDriver::setPushConstant(ShaderStage const stage, uint8_t const index,
     }
 #endif
 
-    Slice<const std::pair<GLint, ConstantType>> constants;
-    if (stage == ShaderStage::VERTEX) {
-        constants = mCurrentPushConstants->vertexConstants;
-    } else if (stage == ShaderStage::FRAGMENT) {
-        constants = mCurrentPushConstants->fragmentConstants;
-    }
-
+    auto const constants = (*mCurrentPushConstants)[size_t(stage)];
     assert_invariant(index < constants.size());
-    auto const& [location, type] = constants[index];
-
-    // This push constant wasn't found in the shader. It's ok to return without error-ing here.
-    if (location < 0) {
-        return;
-    }
-
-    if (std::holds_alternative<bool>(value)) {
-        assert_invariant(type == ConstantType::BOOL);
-        bool const bval = std::get<bool>(value);
-        // This must be the 'ui' version of glUniform1 due to a crash on M-series macbooks.
-        glUniform1ui(location, bval ? 1 : 0);
-    } else if (std::holds_alternative<float>(value)) {
-        assert_invariant(type == ConstantType::FLOAT);
-        float const fval = std::get<float>(value);
-        glUniform1f(location, fval);
-    } else {
-        assert_invariant(type == ConstantType::INT);
-        int const ival = std::get<int>(value);
-        glUniform1i(location, ival);
-    }
+    setUniformPushConstant(constants[index], value);
 }
 
 void OpenGLDriver::bindTexture(GLuint const unit, GLTexture const* t) noexcept {
@@ -1269,6 +1525,13 @@ void OpenGLDriver::createTextureAsyncR(Handle<HwTexture> th, SamplerType target,
 void OpenGLDriver::ensureTextureRef(GLTexture const* src) {
     if (!src->ref) {
         src->ref = initHandle<GLTextureRef>();
+        GLTextureRef* const ref = handle_cast<GLTextureRef*>(src->ref);
+        ref->barrierState = src->barrierState;
+        if (ref->barrierState.inDirtyList) {
+            removeDirtyTexture(const_cast<GLTexture*>(src));
+            ref->barrierState.inDirtyList = 1;
+            mDirtyTextureRefs.push_back(ref);
+        }
     }
 }
 
@@ -1309,6 +1572,7 @@ void OpenGLDriver::createTextureViewR(Handle<HwTexture> th,
     t->ref = src->ref;
     GLTextureRef* ref = handle_cast<GLTextureRef*>(t->ref);
     assert_invariant(ref);
+    ref->driverRefCount++;
     ref->count.fetch_add(1, std::memory_order_relaxed);
 
     CHECK_GL_ERROR()
@@ -1382,6 +1646,7 @@ void OpenGLDriver::createTextureViewSwizzleR(Handle<HwTexture> th, Handle<HwText
             src->depth, src->format, src->usage, src->asynchronous);
 
     ensureTextureRef(src);
+    handle_cast<GLTextureRef*>(src->ref)->driverRefCount++;
 
     createTextureViewSwizzleCommon(th, srch, r, g, b, a, std::move(tag));
 }
@@ -1398,6 +1663,7 @@ void OpenGLDriver::createTextureViewSwizzleAsyncR(Handle<HwTexture> th, Handle<H
             src->depth, src->format, src->usage, src->asynchronous);
 
     ensureTextureRef(src);
+    handle_cast<GLTextureRef*>(src->ref)->driverRefCount++;
 
     assert_invariant(getJobQueue());
 
@@ -2402,7 +2668,8 @@ void OpenGLDriver::destroyBufferObject(Handle<HwBufferObject> boh) {
     DEBUG_MARKER()
 
     if (boh) {
-        GLBufferObject const* bo = handle_cast<const GLBufferObject*>(boh);
+        GLBufferObject* bo = handle_cast<GLBufferObject*>(boh);
+        removeDirtyBuffer(bo);
         if (bo->asynchronous) {
             // The worker deletes the name, so drop it from the backend cache here.
             if (!(bo->bindingType == BufferObjectBinding::UNIFORM && getBackendState().isES2())) {
@@ -2508,6 +2775,15 @@ void OpenGLDriver::destroyTexture(Handle<HwTexture> th) {
 
     if (th) {
         GLTexture* t = handle_cast<GLTexture*>(th);
+        if (UTILS_UNLIKELY(t->ref)) {
+            GLTextureRef* const ref = handle_cast<GLTextureRef*>(t->ref);
+            assert_invariant(ref->driverRefCount > 0);
+            if (--ref->driverRefCount == 0) {
+                removeDirtyTextureRef(ref);
+            }
+        } else {
+            removeDirtyTexture(t);
+        }
         if (t->asynchronous) {
             // The worker may delete the name, so drop it from the backend cache here.
             if (t->gl.imported || any(t->usage & TextureUsage::SAMPLEABLE)) {
@@ -2650,9 +2926,10 @@ void OpenGLDriver::destroyDescriptorSet(Handle<HwDescriptorSet> dsh) {
     DEBUG_MARKER()
     if (dsh) {
         // unbind the descriptor-set, to avoid use-after-free
-        for (auto& bound : mBoundDescriptorSets) {
-            if (bound.dsh == dsh) {
-                bound = {};
+        for (size_t set = 0; set < MAX_DESCRIPTOR_SET_COUNT; ++set) {
+            if (mBoundDescriptorSets[set].dsh == dsh) {
+                mBoundDescriptorSets[set] = {};
+                mSyncDescriptorSets.set(set, false);
             }
         }
         GLDescriptorSet const* ds = handle_cast<GLDescriptorSet*>(dsh);
@@ -2664,7 +2941,14 @@ void OpenGLDriver::unmapBuffer(MemoryMappedBufferHandle mmbh) {
     DEBUG_MARKER()
     if (mmbh) {
         GLMemoryMappedBuffer* const mmb = handle_cast<GLMemoryMappedBuffer*>(mmbh);
+        BufferObjectHandle boh = mmb->boh;
         mmb->unmap(getBackendState(), mHandleAllocator);
+        if (boh && is_valid(boh)) {
+            GLBufferObject* const bo = handle_cast<GLBufferObject*>(boh);
+            if (UTILS_UNLIKELY(any(bo->bindingType & BufferObjectBinding::SHADER_STORAGE))) {
+                markBufferRead(bo);
+            }
+        }
         destruct(mmbh, mmb);
     }
 }
@@ -3319,8 +3603,14 @@ size_t OpenGLDriver::getMaxArrayTextureLayers() {
 }
 
 size_t OpenGLDriver::getMaxTextureCount(ShaderStage const stage) {
-    return size_t(stage == ShaderStage::VERTEX ? mContext.gets.max_vertex_texture_image_units
-                                               : mContext.gets.max_texture_image_units);
+    switch (stage) {
+        case ShaderStage::VERTEX:
+            return size_t(mContext.gets.max_vertex_texture_image_units);
+        case ShaderStage::FRAGMENT:
+            return size_t(mContext.gets.max_texture_image_units);
+        case ShaderStage::COMPUTE:
+            return size_t(mContext.gets.max_compute_texture_image_units);
+    }
 }
 
 size_t OpenGLDriver::getMaxSamplerCount(ShaderStage const stage) {
@@ -3467,6 +3757,9 @@ void OpenGLDriver::setVertexBufferObjectCommon(Handle<HwVertexBuffer> vbh,
 
     assert_invariant(any(bo->bindingType & BufferObjectBinding::VERTEX));
 
+    vb->bufferObjects[index] = boh;
+    vb->storageBufferSlots.set(index, any(bo->bindingType & BufferObjectBinding::SHADER_STORAGE));
+
     // If the specified VBO handle is different from what's already in the slot, then update the
     // slot and bump the cyclical version number. Dependent VAOs use the version number to detect
     // when they should be updated.
@@ -3567,7 +3860,18 @@ void OpenGLDriver::updateBufferObjectCommon(
 void OpenGLDriver::updateBufferObject(
         Handle<HwBufferObject> boh, BufferDescriptor&& bd, uint32_t const byteOffset) {
     DEBUG_MARKER()
+    GLBufferObject* const bo = handle_cast<GLBufferObject*>(boh);
+#if defined(BACKEND_OPENGL_LEVEL_GLES31)
+    if (UTILS_UNLIKELY(any(bo->bindingType & BufferObjectBinding::SHADER_STORAGE))) {
+        if (bo->barrierState.pendingBarriers & GL_BUFFER_UPDATE_BARRIER_BIT) {
+            emitMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
+        }
+    }
+#endif
     updateBufferObjectCommon(getBackendState(), boh, std::move(bd), byteOffset);
+    if (UTILS_UNLIKELY(any(bo->bindingType & BufferObjectBinding::SHADER_STORAGE))) {
+        markBufferRead(bo);
+    }
 }
 
 void OpenGLDriver::updateBufferObjectAsyncR(AsyncCallId jobId, Handle<HwBufferObject> boh,
@@ -3668,8 +3972,19 @@ void OpenGLDriver::update3DImage(Handle<HwTexture> th,
         uint32_t const width, uint32_t const height, uint32_t const depth,
         PixelBufferDescriptor&& data) {
     DEBUG_MARKER()
+    GLTexture* const t = handle_cast<GLTexture*>(th);
+#if defined(BACKEND_OPENGL_LEVEL_GLES31)
+    if (UTILS_UNLIKELY(any(t->usage & TextureUsage::STORAGE))) {
+        if (getTexturePendingBarriers(t) & GL_TEXTURE_UPDATE_BARRIER_BIT) {
+            emitMemoryBarrier(GL_TEXTURE_UPDATE_BARRIER_BIT);
+        }
+    }
+#endif
     update3DImageCommon(getBackendState(), th, level, xoffset, yoffset, zoffset, width, height, depth,
             std::move(data));
+    if (UTILS_UNLIKELY(any(t->usage & TextureUsage::STORAGE))) {
+        markTextureRead(t);
+    }
 }
 
 void OpenGLDriver::update3DImageAsyncR(AsyncCallId jobId, Handle<HwTexture> th,
@@ -3694,9 +4009,16 @@ void OpenGLDriver::generateMipmaps(Handle<HwTexture> th) {
     DEBUG_MARKER()
 
     auto& gl = getBackendState();
-    GLTexture const* t = handle_cast<GLTexture *>(th);
+    GLTexture* const t = handle_cast<GLTexture *>(th);
 #if defined(BACKEND_OPENGL_LEVEL_GLES31)
     assert_invariant(t->gl.target != GL_TEXTURE_2D_MULTISAMPLE);
+    if (UTILS_UNLIKELY(any(t->usage & TextureUsage::STORAGE))) {
+        GLbitfield const needed = getTexturePendingBarriers(t) &
+                (GL_TEXTURE_FETCH_BARRIER_BIT | GL_FRAMEBUFFER_BARRIER_BIT);
+        if (needed) {
+            emitMemoryBarrier(needed);
+        }
+    }
 #endif
     // Note: glGenerateMimap can also fail if the internal format is not both
     // color-renderable and filterable (i.e.: doesn't work for depth)
@@ -3704,6 +4026,10 @@ void OpenGLDriver::generateMipmaps(Handle<HwTexture> th) {
     gl.activeTexture(OpenGLContext::DUMMY_TEXTURE_BINDING);
 
     glGenerateMipmap(t->gl.target);
+
+    if (UTILS_UNLIKELY(any(t->usage & TextureUsage::STORAGE))) {
+        markTextureFramebufferWritten(t);
+    }
 
     CHECK_GL_ERROR()
 }
@@ -4054,6 +4380,44 @@ void OpenGLDriver::beginRenderPass(Handle<HwRenderTarget> rth,
 
     GLRenderTarget const* rt = handle_cast<GLRenderTarget*>(rth);
 
+#if defined(BACKEND_OPENGL_LEVEL_GLES31)
+    // Coalesce any pending graphics barriers BEFORE glBindFramebuffer so mobile TBDR tile passes
+    // are never split mid-pass.
+    if (UTILS_UNLIKELY(!mDirtyBuffers.empty() || hasDirtyTextures())) {
+        GLbitfield needed = 0;
+        if (!rt->gl.isDefault) {
+            for (GLTexture const* const att : rt->gl.color) {
+                if (att) {
+                    needed |= getTexturePendingBarriers(att) & GL_FRAMEBUFFER_BARRIER_BIT;
+                }
+            }
+            if (rt->gl.depth) {
+                needed |= getTexturePendingBarriers(rt->gl.depth) & GL_FRAMEBUFFER_BARRIER_BIT;
+            }
+            if (rt->gl.stencil && rt->gl.stencil != rt->gl.depth) {
+                needed |= getTexturePendingBarriers(rt->gl.stencil) & GL_FRAMEBUFFER_BARRIER_BIT;
+            }
+        }
+        for (GLBufferObject const* const bo : mDirtyBuffers) {
+            needed |= bo->barrierState.pendingBarriers &
+                    (GL_VERTEX_ATTRIB_ARRAY_BARRIER_BIT |
+                     GL_UNIFORM_BARRIER_BIT |
+                     GL_SHADER_STORAGE_BARRIER_BIT);
+        }
+        for (GLTexture const* const t : mDirtyTextures) {
+            needed |= t->barrierState.pendingBarriers &
+                    (GL_TEXTURE_FETCH_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
+        }
+        for (GLTextureRef const* const ref : mDirtyTextureRefs) {
+            needed |= ref->barrierState.pendingBarriers &
+                    (GL_TEXTURE_FETCH_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
+        }
+        if (needed) {
+            emitMemoryBarrier(needed);
+        }
+    }
+#endif
+
     // If we're rendering into the default render target (i.e. into the current SwapChain),
     // get the value of the output colorspace from there, otherwise it's always linear.
     assert_invariant(!rt->gl.isDefault || mCurrentDrawSwapChain);
@@ -4176,6 +4540,21 @@ void OpenGLDriver::endRenderPass(int) {
     clearWithRasterPipe(discardFlags,
             math::double4{ 0.0, 1.0, 0.0, 1.0 }, 1.0, 0);
 #endif
+
+    if (!rt->gl.isDefault) {
+        for (GLTexture* const att : rt->gl.color) {
+            if (att && UTILS_UNLIKELY(any(att->usage & TextureUsage::STORAGE))) {
+                markTextureFramebufferWritten(att);
+            }
+        }
+        if (rt->gl.depth && UTILS_UNLIKELY(any(rt->gl.depth->usage & TextureUsage::STORAGE))) {
+            markTextureFramebufferWritten(rt->gl.depth);
+        }
+        if (rt->gl.stencil && rt->gl.stencil != rt->gl.depth &&
+                UTILS_UNLIKELY(any(rt->gl.stencil->usage & TextureUsage::STORAGE))) {
+            markTextureFramebufferWritten(rt->gl.stencil);
+        }
+    }
 
     mRenderPassTarget.clear();
 }
@@ -4471,6 +4850,26 @@ void OpenGLDriver::readPixels(Handle<HwRenderTarget> src, uint32_t const x, uint
 
     GLRenderTarget const* s = handle_cast<GLRenderTarget const*>(src);
 
+#if defined(BACKEND_OPENGL_LEVEL_GLES31)
+    if (!s->gl.isDefault && UTILS_UNLIKELY(hasDirtyTextures())) {
+        GLbitfield needed = 0;
+        for (GLTexture const* const att : s->gl.color) {
+            if (att) {
+                needed |= getTexturePendingBarriers(att) & GL_FRAMEBUFFER_BARRIER_BIT;
+            }
+        }
+        if (s->gl.depth) {
+            needed |= getTexturePendingBarriers(s->gl.depth) & GL_FRAMEBUFFER_BARRIER_BIT;
+        }
+        if (s->gl.stencil && s->gl.stencil != s->gl.depth) {
+            needed |= getTexturePendingBarriers(s->gl.stencil) & GL_FRAMEBUFFER_BARRIER_BIT;
+        }
+        if (needed) {
+            emitMemoryBarrier(needed);
+        }
+    }
+#endif
+
     if (UTILS_UNLIKELY(gl.isES2())) {
         gl.bindFramebuffer(GL_FRAMEBUFFER, s->gl.fbo_read ? s->gl.fbo_read : s->gl.fbo);
         readPixelsFromBoundFramebuffer(x, y, width, height, std::move(p));
@@ -4482,6 +4881,20 @@ void OpenGLDriver::readPixels(Handle<HwRenderTarget> src, uint32_t const x, uint
     // which we're always emulating. So if we have a resolved fbo (fbo_read), use that instead.
     gl.bindFramebuffer(GL_READ_FRAMEBUFFER, s->gl.fbo_read ? s->gl.fbo_read : s->gl.fbo);
     readPixelsFromBoundFramebuffer(x, y, width, height, std::move(p));
+    if (!s->gl.isDefault) {
+        for (GLTexture* const att : s->gl.color) {
+            if (att && UTILS_UNLIKELY(any(att->usage & TextureUsage::STORAGE))) {
+                markTextureRead(att);
+            }
+        }
+        if (s->gl.depth && UTILS_UNLIKELY(any(s->gl.depth->usage & TextureUsage::STORAGE))) {
+            markTextureRead(s->gl.depth);
+        }
+        if (s->gl.stencil && s->gl.stencil != s->gl.depth &&
+                UTILS_UNLIKELY(any(s->gl.stencil->usage & TextureUsage::STORAGE))) {
+            markTextureRead(s->gl.stencil);
+        }
+    }
 #endif
 }
 
@@ -4499,9 +4912,17 @@ void OpenGLDriver::readTexture(Handle<HwTexture> src, uint8_t level, uint16_t la
         return;
     }
 
-    GLTexture const* s = handle_cast<GLTexture*>(src);
+    GLTexture* s = handle_cast<GLTexture*>(src);
     assert_invariant(s);
     assert_invariant(s->target != SamplerType::SAMPLER_3D);
+
+#if defined(BACKEND_OPENGL_LEVEL_GLES31)
+    if (UTILS_UNLIKELY(any(s->usage & TextureUsage::STORAGE))) {
+        if (getTexturePendingBarriers(s) & GL_FRAMEBUFFER_BARRIER_BIT) {
+            emitMemoryBarrier(GL_FRAMEBUFFER_BARRIER_BIT);
+        }
+    }
+#endif
 
     GLuint fbo = 0;
     glGenFramebuffers(1, &fbo);
@@ -4535,6 +4956,9 @@ void OpenGLDriver::readTexture(Handle<HwTexture> src, uint8_t level, uint16_t la
     CHECK_GL_FRAMEBUFFER_STATUS(GL_READ_FRAMEBUFFER)
 
     readPixelsFromBoundFramebuffer(x, y, width, height, std::move(p));
+    if (UTILS_UNLIKELY(any(s->usage & TextureUsage::STORAGE))) {
+        markTextureRead(s);
+    }
 
     gl.unbindFramebuffer(GL_READ_FRAMEBUFFER);
     glDeleteFramebuffers(1, &fbo);
@@ -4552,11 +4976,18 @@ void OpenGLDriver::readBufferSubData(BufferObjectHandle boh,
     }
 
 #ifndef FILAMENT_SILENCE_NOT_SUPPORTED_BY_ES2
-    GLBufferObject const* bo = handle_cast<GLBufferObject const*>(boh);
+    GLBufferObject* bo = handle_cast<GLBufferObject*>(boh);
     FILAMENT_CHECK_PRECONDITION(offset <= bo->byteCount && size <= bo->byteCount - offset)
             << "readBufferSubData out of bounds.";
 
     // Schedule an asynchronous copy into a STREAM_READ PBO without stalling the CPU.
+#if defined(BACKEND_OPENGL_LEVEL_GLES31)
+    if (UTILS_UNLIKELY(any(bo->bindingType & BufferObjectBinding::SHADER_STORAGE))) {
+        if (bo->barrierState.pendingBarriers & GL_BUFFER_UPDATE_BARRIER_BIT) {
+            emitMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
+        }
+    }
+#endif
     GLuint pbo = 0;
     glGenBuffers(1, &pbo);
     gl.bindBuffer(GL_PIXEL_PACK_BUFFER, pbo);
@@ -4565,6 +4996,9 @@ void OpenGLDriver::readBufferSubData(BufferObjectHandle boh,
     glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_PIXEL_PACK_BUFFER, offset, 0, size);
     glBindBuffer(GL_COPY_READ_BUFFER, 0);
     gl.bindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+    if (UTILS_UNLIKELY(any(bo->bindingType & BufferObjectBinding::SHADER_STORAGE))) {
+        markBufferRead(bo);
+    }
     CHECK_GL_ERROR()
 
     auto* pUserBuffer = new BufferDescriptor(std::move(p));
@@ -4760,7 +5194,14 @@ void OpenGLDriver::updateDescriptorSetBuffer(
         uint32_t const offset, uint32_t const size) {
     GLDescriptorSet* ds = handle_cast<GLDescriptorSet*>(dsh);
     GLBufferObject* bo = boh ? handle_cast<GLBufferObject*>(boh) : nullptr;
-    ds->update(getBackendState(), binding, bo, offset, size);
+    ds->update(getBackendState(), binding, boh, bo, offset, size);
+    if (UTILS_UNLIKELY(ds->hasSyncResources())) {
+        for (size_t set = 0; set < MAX_DESCRIPTOR_SET_COUNT; ++set) {
+            if (mBoundDescriptorSets[set].dsh == dsh) {
+                mSyncDescriptorSets.set(set, true);
+            }
+        }
+    }
 }
 
 void OpenGLDriver::updateDescriptorSetTexture(
@@ -4770,6 +5211,13 @@ void OpenGLDriver::updateDescriptorSetTexture(
         SamplerParams const params) {
     GLDescriptorSet* ds = handle_cast<GLDescriptorSet*>(dsh);
     ds->update(getBackendState(), mHandleAllocator, binding, th, params);
+    if (UTILS_UNLIKELY(ds->hasSyncResources())) {
+        for (size_t set = 0; set < MAX_DESCRIPTOR_SET_COUNT; ++set) {
+            if (mBoundDescriptorSets[set].dsh == dsh) {
+                mSyncDescriptorSets.set(set, true);
+            }
+        }
+    }
 }
 
 void OpenGLDriver::copyToMemoryMappedBuffer(MemoryMappedBufferHandle mmbh, size_t offset,
@@ -4937,10 +5385,21 @@ void OpenGLDriver::blit(
 
 #ifndef FILAMENT_SILENCE_NOT_SUPPORTED_BY_ES2
 
-    GLTexture const* d = handle_cast<GLTexture*>(dst);
-    GLTexture const* s = handle_cast<GLTexture*>(src);
+    GLTexture* d = handle_cast<GLTexture*>(dst);
+    GLTexture* s = handle_cast<GLTexture*>(src);
     assert_invariant(d);
     assert_invariant(s);
+
+#if defined(BACKEND_OPENGL_LEVEL_GLES31)
+    if (UTILS_UNLIKELY(any((s->usage | d->usage) & TextureUsage::STORAGE))) {
+        GLbitfield const needed =
+                (getTexturePendingBarriers(s) | getTexturePendingBarriers(d)) &
+                GL_FRAMEBUFFER_BARRIER_BIT;
+        if (needed) {
+            emitMemoryBarrier(needed);
+        }
+    }
+#endif
 
     ASSERT_PRECONDITION_NON_FATAL(any(d->usage & TextureUsage::BLIT_DST),
             "texture doesn't have BLIT_DST");
@@ -5053,6 +5512,12 @@ void OpenGLDriver::blit(
     gl.unbindFramebuffer(GL_DRAW_FRAMEBUFFER);
     gl.unbindFramebuffer(GL_READ_FRAMEBUFFER);
     glDeleteFramebuffers(2, fbo);
+    if (UTILS_UNLIKELY(any(s->usage & TextureUsage::STORAGE))) {
+        markTextureRead(s);
+    }
+    if (UTILS_UNLIKELY(any(d->usage & TextureUsage::STORAGE))) {
+        markTextureFramebufferWritten(d);
+    }
 #endif
 }
 
@@ -5087,6 +5552,21 @@ void OpenGLDriver::blitDEPRECATED(TargetBufferFlags const buffers,
     GLRenderTarget const* s = handle_cast<GLRenderTarget const*>(src);
     GLRenderTarget const* d = handle_cast<GLRenderTarget const*>(dst);
 
+#if defined(BACKEND_OPENGL_LEVEL_GLES31)
+    if (UTILS_UNLIKELY(hasDirtyTextures())) {
+        GLbitfield needed = 0;
+        if (!s->gl.isDefault && s->gl.color[0]) {
+            needed |= getTexturePendingBarriers(s->gl.color[0]) & GL_FRAMEBUFFER_BARRIER_BIT;
+        }
+        if (!d->gl.isDefault && d->gl.color[0]) {
+            needed |= getTexturePendingBarriers(d->gl.color[0]) & GL_FRAMEBUFFER_BARRIER_BIT;
+        }
+        if (needed) {
+            emitMemoryBarrier(needed);
+        }
+    }
+#endif
+
     // With GLES 3.x, GL_INVALID_OPERATION is generated if the value of GL_SAMPLE_BUFFERS
     // for the draw buffer is greater than zero. This works with OpenGL, so we want to
     // make sure to catch this scenario.
@@ -5119,6 +5599,14 @@ void OpenGLDriver::blitDEPRECATED(TargetBufferFlags const buffers,
             srcRect.left, srcRect.bottom, srcRect.right(), srcRect.top(),
             dstRect.left, dstRect.bottom, dstRect.right(), dstRect.top(),
             GL_COLOR_BUFFER_BIT, glFilterMode);
+    if (!s->gl.isDefault && s->gl.color[0] &&
+            UTILS_UNLIKELY(any(s->gl.color[0]->usage & TextureUsage::STORAGE))) {
+        markTextureRead(s->gl.color[0]);
+    }
+    if (!d->gl.isDefault && d->gl.color[0] &&
+            UTILS_UNLIKELY(any(d->gl.color[0]->usage & TextureUsage::STORAGE))) {
+        markTextureFramebufferWritten(d->gl.color[0]);
+    }
     CHECK_GL_ERROR()
 #endif
 }
@@ -5164,6 +5652,7 @@ void OpenGLDriver::bindDescriptorSet(
 
     if (UTILS_UNLIKELY(!dsh)) {
         mBoundDescriptorSets[set].dsh = dsh;
+        mSyncDescriptorSets.set(set, false);
 #ifndef NDEBUG
         mBoundDescriptorSets[set].tag = "null";
 #endif
@@ -5175,6 +5664,7 @@ void OpenGLDriver::bindDescriptorSet(
     // handle_cast<> here also serves to validate the handle (it actually cannot return nullptr)
     if (GLDescriptorSet const* const ds = handle_cast<GLDescriptorSet*>(dsh)) {
         assert_invariant(set < MAX_DESCRIPTOR_SET_COUNT);
+        mSyncDescriptorSets.set(set, ds->hasSyncResources());
         if (mBoundDescriptorSets[set].dsh != dsh) {
             // if the descriptor itself changed, we mark this descriptor binding
             // invalid -- it will be re-bound at the next draw.
@@ -5209,7 +5699,7 @@ void OpenGLDriver::updateDescriptors(bitset8 const invalidDescriptorSets) noexce
         if (entry.dsh) {
             GLDescriptorSet const* const ds = handle_cast<GLDescriptorSet*>(entry.dsh);
 #ifndef NDEBUG
-            if (UTILS_UNLIKELY(!offsetOnly[set])) {
+            if (UTILS_UNLIKELY(!offsetOnly[set] && mCurrentSetLayout[set])) {
                 // validate that this descriptor-set layout matches the layout set in the pipeline
                 // we don't need to do the check if only the offset is changing
                 ds->validate(mHandleAllocator, mCurrentSetLayout[set]);
@@ -5221,6 +5711,51 @@ void OpenGLDriver::updateDescriptors(bitset8 const invalidDescriptorSets) noexce
     });
     mInvalidDescriptorSetBindings.clear();
     mInvalidDescriptorSetBindingOffsets.clear();
+}
+
+void OpenGLDriver::syncDrawBarriers(GLVertexBuffer const* const vb) noexcept {
+#if defined(BACKEND_OPENGL_LEVEL_GLES31)
+    bool const hasStorageVbo = vb && vb->storageBufferSlots.any();
+    if (UTILS_UNLIKELY((mSyncDescriptorSets.any() || hasStorageVbo) &&
+                (!mDirtyBuffers.empty() || hasDirtyTextures()))) {
+        GLbitfield needed = evaluateBoundDescriptorSetBarriers(*mBoundProgram);
+        if (hasStorageVbo) {
+            vb->storageBufferSlots.forEachSetBit([this, vb, &needed](size_t const slot) {
+                BufferObjectHandle boh = vb->bufferObjects[slot];
+                if (boh && is_valid(boh)) {
+                    GLBufferObject const* const bo = handle_cast<GLBufferObject const*>(boh);
+                    needed |= bo->barrierState.pendingBarriers & GL_VERTEX_ATTRIB_ARRAY_BARRIER_BIT;
+                }
+            });
+        }
+        if (needed) {
+            emitMemoryBarrier(needed);
+        }
+    }
+#else
+    (void)vb;
+#endif
+}
+
+void OpenGLDriver::recordDrawAccesses(GLVertexBuffer const* const vb) {
+#ifndef FILAMENT_SILENCE_NOT_SUPPORTED_BY_ES2
+    bool const hasStorageVbo = vb && vb->storageBufferSlots.any();
+    if (UTILS_UNLIKELY(mSyncDescriptorSets.any() || hasStorageVbo)) {
+        if (mSyncDescriptorSets.any()) {
+            recordBoundDescriptorSetAccesses(*mBoundProgram);
+        }
+        if (hasStorageVbo) {
+            vb->storageBufferSlots.forEachSetBit([this, vb](size_t const slot) {
+                BufferObjectHandle boh = vb->bufferObjects[slot];
+                if (boh && is_valid(boh)) {
+                    markBufferRead(handle_cast<GLBufferObject*>(boh));
+                }
+            });
+        }
+    }
+#else
+    (void)vb;
+#endif
 }
 
 void OpenGLDriver::draw2(uint32_t const indexOffset, uint32_t const indexCount, uint32_t const instanceCount) {
@@ -5247,10 +5782,15 @@ void OpenGLDriver::draw2(uint32_t const indexOffset, uint32_t const indexCount, 
     if (UTILS_UNLIKELY(!rp)) {
         return;
     }
+    GLVertexBuffer const* const vb = rp->gl.vertexBufferWithObjects
+            ? handle_cast<GLVertexBuffer const*>(rp->gl.vertexBufferWithObjects)
+            : nullptr;
+    syncDrawBarriers(vb);
     glDrawElementsInstanced(GLenum(rp->type), GLsizei(indexCount),
             rp->gl.getIndicesType(),
             reinterpret_cast<const void*>(indexOffset << rp->gl.indicesShift),
             GLsizei(instanceCount));
+    recordDrawAccesses(vb);
 #endif
 
 #if FILAMENT_ENABLE_MATDBG
@@ -5284,8 +5824,13 @@ void OpenGLDriver::drawArrays(uint32_t const vertexOffset, uint32_t const vertex
 
 #ifndef FILAMENT_SILENCE_NOT_SUPPORTED_BY_ES2
     GLRenderPrimitive const* const rp = mBoundRenderPrimitive;
+    GLVertexBuffer const* const vb = rp->gl.vertexBufferWithObjects
+            ? handle_cast<GLVertexBuffer const*>(rp->gl.vertexBufferWithObjects)
+            : nullptr;
+    syncDrawBarriers(vb);
     glDrawArraysInstanced(GLenum(rp->type), GLint(vertexOffset), GLsizei(vertexCount),
             GLsizei(instanceCount));
+    recordDrawAccesses(vb);
 #endif
 
 #if FILAMENT_ENABLE_MATDBG
@@ -5349,28 +5894,73 @@ void OpenGLDriver::draw(PipelineState state, Handle<HwRenderPrimitive> rph,
 
 void OpenGLDriver::dispatchCompute(Handle<HwProgram> program, uint3 const workGroupCount) {
     DEBUG_MARKER()
+    FILAMENT_CHECK_PRECONDITION(!mRenderPassTarget)
+            << "dispatchCompute cannot be called inside a render pass.";
+    FILAMENT_CHECK_PRECONDITION(mContext.supportsCompute())
+            << "Compute shaders require OpenGL 4.3+ or OpenGL ES 3.1+.";
+    if (!workGroupCount.x || !workGroupCount.y || !workGroupCount.z) {
+        return;
+    }
+    auto const& maxGroups = mContext.gets.max_compute_work_group_count;
+    FILAMENT_CHECK_PRECONDITION(workGroupCount.x <= uint32_t(maxGroups[0]) &&
+                                workGroupCount.y <= uint32_t(maxGroups[1]) &&
+                                workGroupCount.z <= uint32_t(maxGroups[2]))
+            << "dispatchCompute workGroupCount (" << workGroupCount.x << ", " << workGroupCount.y
+            << ", " << workGroupCount.z << ") exceeds GL_MAX_COMPUTE_WORK_GROUP_COUNT ("
+            << maxGroups[0] << ", " << maxGroups[1] << ", " << maxGroups[2] << ").";
+
     getShaderCompilerService().tick();
 
     OpenGLProgram* const p = handle_cast<OpenGLProgram*>(program);
 
     bool const success = useProgram(p);
+    mValidProgram = success;
     if (UTILS_UNLIKELY(!success)) {
-        // Avoid fatal (or cascading) errors that can occur during the draw call when the program
-        // is invalid. The shader compile error has already been dumped to the console at this
-        // point, so it's fine to simply return early.
+        // Avoid fatal (or cascading) errors that can occur during the dispatch call when the
+        // program is invalid. The shader compile error has already been dumped to the console at
+        // this point, so it's fine to simply return early.
         return;
     }
 
-#if defined(BACKEND_OPENGL_LEVEL_GLES31)
+    (*mCurrentPushConstants) = p->getPushConstants();
+    mCurrentSetLayout = {};
 
+    if (UTILS_UNLIKELY(mSetComputePushConstants.any())) {
+        auto const computeConstants = (*mCurrentPushConstants)[size_t(ShaderStage::COMPUTE)];
+        mSetComputePushConstants.forEachSetBit([&](size_t const index) {
+            if (index < computeConstants.size() &&
+                    matchesConstantType(computeConstants[index].second,
+                            mComputePushConstants[index])) {
+                setUniformPushConstant(computeConstants[index], mComputePushConstants[index]);
+            }
+        });
+    }
+
+    // When the program changes, we might have to rebind all or some descriptors
+    auto const invalidDescriptorSets =
+            mInvalidDescriptorSetBindings | mInvalidDescriptorSetBindingOffsets;
+    if (UTILS_UNLIKELY(invalidDescriptorSets.any())) {
+        updateDescriptors(invalidDescriptorSets);
+    }
+
+#if defined(BACKEND_OPENGL_LEVEL_GLES31)
+    if (mSyncDescriptorSets.any() && (!mDirtyBuffers.empty() || hasDirtyTextures())) {
+        GLbitfield const needed = evaluateBoundDescriptorSetBarriers(*p);
+        if (needed) {
+            emitMemoryBarrier(needed);
+        }
+    }
 #if defined(__ANDROID__)
     // on Android, GLES3.1 and above entry-points are defined in glext
     // (this is temporary, until we phase-out API < 21)
     using glext::glDispatchCompute;
 #endif
-
     glDispatchCompute(workGroupCount.x, workGroupCount.y, workGroupCount.z);
+    if (mSyncDescriptorSets.any()) {
+        recordBoundDescriptorSetAccesses(*p);
+    }
 #endif // BACKEND_OPENGL_LEVEL_GLES31
+    mSetComputePushConstants.reset();
 
 #if FILAMENT_ENABLE_MATDBG
     CHECK_GL_ERROR_NON_FATAL()

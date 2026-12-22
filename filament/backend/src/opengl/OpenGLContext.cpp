@@ -170,8 +170,15 @@ OpenGLContext::OpenGLContext(OpenGLPlatform& platform,
                 &gets.num_program_binary_formats);
         glGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT,
                 &gets.uniform_buffer_offset_alignment);
+        gets.max_compute_texture_image_units = gets.max_texture_image_units;
 #if defined(BACKEND_OPENGL_LEVEL_GLES31)
         if (supportsCompute()) {
+            glGetIntegerv(GL_MAX_COMPUTE_TEXTURE_IMAGE_UNITS,
+                    &gets.max_compute_texture_image_units);
+            for (GLuint i = 0; i < 3; ++i) {
+                glGetIntegeri_v(GL_MAX_COMPUTE_WORK_GROUP_COUNT, i,
+                        &gets.max_compute_work_group_count[i]);
+            }
             glGetIntegerv(GL_MAX_IMAGE_UNITS,
                     &gets.max_image_units);
             glGetIntegerv(GL_SHADER_STORAGE_BUFFER_OFFSET_ALIGNMENT,

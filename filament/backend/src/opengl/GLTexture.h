@@ -18,6 +18,7 @@
 #define TNT_FILAMENT_BACKEND_OPENGL_GLTEXTURE_H
 
 #include "DriverBase.h"
+#include "GLBufferObject.h"
 #include "gl_headers.h"
 
 #include <backend/DriverEnums.h>
@@ -35,6 +36,9 @@ struct GLTextureRef {
     GLTextureRef() = default;
     // view reference counter
     std::atomic<uint16_t> count{ 1 };
+    // Driver-thread-only reference count and barrier state shared across texture views.
+    uint16_t driverRefCount = 1;
+    GLBarrierState barrierState;
     // Current per-view values of the texture (in GL we can only have a single View active at
     // a time, and this tracks that state). It's used to avoid unnecessarily change state.
     int8_t baseLevel = 127;
@@ -46,6 +50,7 @@ struct GLTextureRef {
             TextureSwizzle::CHANNEL_3
     };
 };
+static_assert(sizeof(GLTextureRef) <= 32);
 
 struct GLTexture : public HwTexture {
     using HwTexture::HwTexture;
@@ -73,8 +78,10 @@ struct GLTexture : public HwTexture {
         };
     } gl;
     mutable Handle<GLTextureRef> ref;
+    mutable GLBarrierState barrierState;
     OpenGLPlatform::ExternalTexture* externalTexture = nullptr;
 };
+static_assert(sizeof(GLTexture) <= 96);
 
 
 } // namespace filament::backend
