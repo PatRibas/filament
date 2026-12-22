@@ -501,7 +501,8 @@ VkPhysicalDevice selectPhysicalDevice(VkInstance instance,
         // Does the device have any command queues that support graphics?
         // In theory, we should also ensure that the device supports presentation of our
         // particular VkSurface, but we don't have a VkSurface yet, so we'll skip this requirement.
-        if (identifyQueueFamilyIndex(candidateDevice, VK_QUEUE_GRAPHICS_BIT)
+        if (identifyQueueFamilyIndex(candidateDevice,
+                    VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT)
             == INVALID_VK_INDEX) {
             continue;
         }
@@ -1403,7 +1404,8 @@ QueueAssignment VulkanPlatform::getQueueAssignment(VkPhysicalDevice physicalDevi
             .count = props.queueCount,
             .protectedUsed = 0,
             .unprotectedUsed = 0,
-            .isGraphics = bool(props.queueFlags & VK_QUEUE_GRAPHICS_BIT),
+            .isGraphics = (props.queueFlags & (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT)) ==
+                    (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT),
             .isProtected = bool(props.queueFlags & VK_QUEUE_PROTECTED_BIT),
             .isTransfer =  bool(props.queueFlags & VK_QUEUE_TRANSFER_BIT)
         };

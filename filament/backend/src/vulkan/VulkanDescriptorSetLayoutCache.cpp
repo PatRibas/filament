@@ -27,14 +27,23 @@ namespace {
 using BitmaskGroup = VulkanDescriptorSetLayout::Bitmask;
 
 template<typename Bitmask, typename Fn>
-void forEachBindingAndStages(Bitmask const& mask, Fn&& fn) {
+void forEachBindingAndStages(Bitmask const& mask,
+        utils::bitset64 vertexStage, utils::bitset64 computeStage, Fn&& fn) {
     Bitmask alreadySeen;
     mask.forEachSetBit([&](size_t index) {
         VkShaderStageFlags stages = 0;
         uint32_t binding = 0;
         if (index < fvkutils::getFragmentStageShift<Bitmask>()) {
             binding = (uint32_t) index;
-            stages |= VK_SHADER_STAGE_VERTEX_BIT;
+            if (vertexStage.test(binding)) {
+                stages |= VK_SHADER_STAGE_VERTEX_BIT;
+            }
+            if (computeStage.test(binding)) {
+                stages |= VK_SHADER_STAGE_COMPUTE_BIT;
+            }
+            if ((stages & (VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_COMPUTE_BIT)) == 0) {
+                stages |= VK_SHADER_STAGE_VERTEX_BIT;
+            }
             auto fragIndex = index + fvkutils::getFragmentStageShift<Bitmask>();
             if (mask.test(fragIndex)) {
                 stages |= VK_SHADER_STAGE_FRAGMENT_BIT;
@@ -53,9 +62,10 @@ void forEachBindingAndStages(Bitmask const& mask, Fn&& fn) {
 
 template<typename Bitmask>
 uint32_t appendBindings(VkDescriptorSetLayoutBinding* toBind, VkDescriptorType type,
-        Bitmask const& mask) {
+        Bitmask const& mask, utils::bitset64 vertexStage, utils::bitset64 computeStage) {
     uint32_t count = 0;
-    forEachBindingAndStages(mask, [&](uint32_t binding, VkShaderStageFlags stages) {
+    forEachBindingAndStages(mask, vertexStage, computeStage,
+            [&](uint32_t binding, VkShaderStageFlags stages) {
         // VUID-VkDescriptorSetLayoutBinding-descriptorType-01510:
         // VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT is only valid for the fragment stage.
         if (type == VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT) {
@@ -73,9 +83,11 @@ uint32_t appendBindings(VkDescriptorSetLayoutBinding* toBind, VkDescriptorType t
 
 uint32_t appendSamplerBindings(VkDescriptorSetLayoutBinding* toBind,
         fvkutils::SamplerBitmask const& mask,
+        utils::bitset64 vertexStage, utils::bitset64 computeStage,
         utils::FixedCapacityVector<std::pair<uint64_t, VkSampler>> const& immutableSamplers) {
     uint32_t count = 0;
-    forEachBindingAndStages(mask, [&](uint32_t binding, VkShaderStageFlags stages) {
+    forEachBindingAndStages(mask, vertexStage, computeStage,
+            [&](uint32_t binding, VkShaderStageFlags stages) {
         auto const immutableSampler = std::find_if(immutableSamplers.begin(),
                 immutableSamplers.end(), [binding](auto const& entry) {
             return entry.first == binding;
@@ -132,15 +144,17 @@ VkDescriptorSetLayout VulkanDescriptorSetLayoutCache::getVkLayout(
     VkDescriptorSetLayoutBinding toBind[VulkanDescriptorSetLayout::MAX_BINDINGS];
     uint32_t count = 0;
     count += appendBindings(&toBind[count], VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC,
-            bitmasks.dynamicUbo);
-    count += appendBindings(&toBind[count], VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, bitmasks.ubo);
+            bitmasks.dynamicUbo, bitmasks.vertexStage, bitmasks.computeStage);
+    count += appendBindings(&toBind[count], VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+            bitmasks.ubo, bitmasks.vertexStage, bitmasks.computeStage);
     count += appendBindings(&toBind[count], VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-            bitmasks.storageBuffer);
+            bitmasks.storageBuffer, bitmasks.vertexStage, bitmasks.computeStage);
     count += appendBindings(&toBind[count], VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
-            bitmasks.storageImage);
-    count += appendSamplerBindings(&toBind[count], bitmasks.sampler, immutableSamplers);
+            bitmasks.storageImage, bitmasks.vertexStage, bitmasks.computeStage);
+    count += appendSamplerBindings(&toBind[count], bitmasks.sampler,
+            bitmasks.vertexStage, bitmasks.computeStage, immutableSamplers);
     count += appendBindings(&toBind[count], VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT,
-            bitmasks.inputAttachment);
+            bitmasks.inputAttachment, bitmasks.vertexStage, bitmasks.computeStage);
 
     assert_invariant(count <= VulkanDescriptorSetLayout::MAX_BINDINGS && "Exceeded MAX_BINDINGS.");
     VkDescriptorSetLayoutCreateInfo dlinfo = {

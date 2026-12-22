@@ -76,11 +76,31 @@ struct VulkanDescriptorSetLayout : public HwDescriptorSetLayout, fvkmemory::Reso
         // This is a subset of the sampler field.
         fvkutils::SamplerBitmask externalSampler; // 16 bytes
 
+        // Disambiguates VERTEX vs COMPUTE in the lower 64-bit half of the descriptor bitmasks.
+        utils::bitset64 vertexStage;  // 8 bytes
+        utils::bitset64 computeStage; // 8 bytes
+
         bool operator==(Bitmask const& right) const noexcept = default;
 
         static Bitmask fromLayoutDescription(DescriptorSetLayout const& layout);
     };
-    static_assert(sizeof(Bitmask) == 112);
+    static_assert(sizeof(Bitmask) == 128);
+
+    struct StageAndAccessMasks {
+        utils::bitset64 vertex;
+        utils::bitset64 fragment;
+        utils::bitset64 compute;
+        utils::bitset64 read;
+        utils::bitset64 write;
+        utils::bitset64 ubo;
+        utils::bitset64 dynamicUbo;
+        utils::bitset64 storageBuffer;
+        utils::bitset64 sampler;
+        utils::bitset64 storageImage;
+        utils::bitset64 inputAttachment;
+
+        static StageAndAccessMasks fromLayoutDescription(DescriptorSetLayout const& layout);
+    };
 
     // This is a convenience struct to quickly check layout compatibility in terms of descriptor set
     // pools.
@@ -141,6 +161,7 @@ struct VulkanDescriptorSetLayout : public HwDescriptorSetLayout, fvkmemory::Reso
     bool hasExternalSamplers() const noexcept { return bitmask.externalSampler.count() > 0; }
 
     Bitmask const bitmask;
+    StageAndAccessMasks const masks;
     Count const count;
 
 private:
@@ -176,18 +197,22 @@ public:
         return &mOffsets;
     }
 
-    template<typename Resource>
-    void acquire(fvkmemory::resource_ptr<Resource> res) {
-        if (res->template isType<VulkanBufferObject>()) {
-            mUboMask.set(mResources.size());
-        }
-        mResources.push_back(res);
-    }
+    void acquireBuffer(uint8_t binding, fvkmemory::resource_ptr<VulkanBufferObject> bo,
+            VkDeviceSize offset, VkDeviceSize size);
+
+    void acquireTexture(uint8_t binding, fvkmemory::resource_ptr<VulkanTexture> tex);
 
     // Records that `commands` binds the current VkDescriptorSet, and reads from its uniform
     // buffers.
     void referencedBy(VulkanCommandBuffer& commands,
             fvkutils::CommandBufferAgeCounter const& ageCounter);
+
+    void syncBarriers(VulkanBarrierCollector& collector, VkPipelineBindPoint bindPoint,
+            struct VulkanRenderTarget const* activeRenderTarget) const;
+
+    bool isBound() const {
+        return !mSets[mCurrentSetIndex].ages.empty();
+    }
 
     // The current layout used by the descriptor set. This one will match the bindings, including
     // external samplers data.
@@ -196,9 +221,6 @@ public:
 
     fvkmemory::resource_ptr<VulkanDescriptorSetLayout> getLayout() const { return mLayout; }
 
-    fvkutils::UniformBufferBitmask const& dynamicUboMask;
-    fvkutils::UniformBufferBitmask const& storageBufferMask;
-    fvkutils::SamplerBitmask const& storageImageMask;
     uint8_t const uniqueDynamicUboCount;
 
     // Flag to indicate if the current layout needs to be recreated or not.
@@ -232,13 +254,20 @@ private:
         fvkutils::AgeSet ages;
     };
 
+    struct BoundBuffer {
+        fvkmemory::resource_ptr<VulkanBufferObject> buffer;
+        VkDeviceSize offset = 0;
+        VkDeviceSize size = 0;
+    };
+
     fvkmemory::resource_ptr<VulkanDescriptorSetLayout> mLayout;
     backend::DescriptorSetOffsetArray mOffsets;
-    std::vector<fvkmemory::resource_ptr<fvkmemory::Resource>> mResources;
+    std::vector<BoundBuffer> mBuffers;
+    std::vector<fvkmemory::resource_ptr<VulkanTexture>> mTextures;
+    std::vector<fvkmemory::resource_ptr<fvkmemory::Resource>> mRetiredResources;
+    utils::bitset64 mBufferMask;
     size_t mCurrentSetIndex;
     std::vector<InternalVkSet> mSets;
-    // Bit `i` is set if mResources[i] is a uniform buffer.
-    fvkutils::UniformBufferBitmask mUboMask;
 };
 
 struct VulkanMemoryMappedBuffer : public HwMemoryMappedBuffer, Resource {
@@ -352,9 +381,13 @@ struct VulkanRenderTarget : private HwRenderTarget, fvkmemory::Resource {
         return isSwapChain() && mInfo->colors[0];
     }
 
-    void emitBarriersBeginRenderPass(VulkanCommandBuffer& commands);
+    void emitBarriersBeginRenderPass(VulkanCommandBuffer& commands,
+            TargetBufferFlags discardStart, TargetBufferFlags clear, uint8_t readOnlyDepthStencil);
 
-    void emitBarriersEndRenderPass(VulkanCommandBuffer& commands);
+    void recordEndRenderPassState(RenderPassParams const& params);
+
+    bool overlapsAttachment(VulkanTexture const* texture,
+            VkImageSubresourceRange const& range) const noexcept;
 
 private:
     void swap(VulkanRenderTarget&& target) {
@@ -453,6 +486,8 @@ struct VulkanVertexBuffer : public HwVertexBuffer, fvkmemory::Resource {
             fvkmemory::resource_ptr<VulkanVertexBufferInfo> vbi);
     void setBuffer(fvkmemory::resource_ptr<VulkanBufferObject> bufferObject, uint32_t index);
 
+    void syncBarriers(VulkanCommandBuffer& commands);
+
     // TODO: because VulkanBufferObject is backed by VulkanBufferProxy, which could switch out the
     // backing VkBuffer, we cannot store the VkBuffers for optimization here. We could store a dirty
     // bit to indicate if a VkBuffer has changed maybe.
@@ -474,6 +509,7 @@ private:
     // The buffer object attached at each buffer index. Command buffers that read from a buffer
     // object hold its backing memory via referencedBy(), so replacing an entry here is safe.
     std::array<fvkmemory::resource_ptr<VulkanBufferObject>, MAX_VERTEX_BUFFER_COUNT> mResources;
+    utils::bitset32 mPopulatedSlots;
     VulkanVertexBufferInfo::AttributeBitSet mAttributes;
 };
 
@@ -490,6 +526,12 @@ struct VulkanIndexBuffer : public HwIndexBuffer, fvkmemory::Resource {
     inline VulkanCommandBuffer* loadFromCpu(VulkanCommands& commands, const void* cpuData,
             uint32_t byteOffset, uint32_t numBytes) {
         return mBuffer.loadFromCpu(commands, cpuData, byteOffset, numBytes);
+    }
+
+    inline void syncRead(VulkanCommandBuffer& commands) {
+        mBuffer.syncAccess(commands.prePassBarriers(), 0, elementSize * count,
+                VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, VK_ACCESS_INDEX_READ_BIT,
+                /*isRead=*/true, /*isWrite=*/false);
     }
 
     inline VkBuffer getVkBuffer() const noexcept { return mBuffer.getVkBuffer(); }
@@ -514,6 +556,16 @@ struct VulkanBufferObject : public HwBufferObject, fvkmemory::Resource {
     inline VulkanCommandBuffer* loadFromCpu(VulkanCommands& commands, const void* cpuData,
             uint32_t byteOffset, uint32_t numBytes) {
         return mBuffer.loadFromCpu(commands, cpuData, byteOffset, numBytes);
+    }
+
+    inline void syncAccess(VulkanBarrierCollector& collector, VkDeviceSize offset,
+            VkDeviceSize size, VkPipelineStageFlags dstStage, VkAccessFlags dstAccess,
+            bool isRead, bool isWrite) {
+        mBuffer.syncAccess(collector, offset, size, dstStage, dstAccess, isRead, isWrite);
+    }
+
+    inline void syncReadback(VkCommandBuffer cmdbuffer, VkDeviceSize offset, VkDeviceSize size) {
+        mBuffer.syncReadback(cmdbuffer, offset, size);
     }
 
     inline VkBuffer getVkBuffer() const noexcept { return mBuffer.getVkBuffer(); }

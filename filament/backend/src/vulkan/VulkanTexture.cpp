@@ -123,38 +123,6 @@ VkComponentMapping composeSwizzle(VkComponentMapping const& prev, VkComponentMap
     return channelToIdentity(compose(prevExplicit, nextExplicit));
 }
 
-inline VulkanLayout getDefaultLayoutImpl(TextureUsage usage) {
-    if (any(usage & TextureUsage::DEPTH_ATTACHMENT)) {
-        if (any(usage & TextureUsage::SAMPLEABLE)) {
-            return VulkanLayout::DEPTH_SAMPLER;
-        }
-        return VulkanLayout::DEPTH_STENCIL_ATTACHMENT;
-    }
-
-    if (any(usage & TextureUsage::COLOR_ATTACHMENT)) {
-        if (any(usage & TextureUsage::SAMPLEABLE)) {
-            return VulkanLayout::FRAG_READ;
-        }
-        return VulkanLayout::COLOR_ATTACHMENT;
-    }
-    // Finally, the layout for an immutable texture is optimal read-only.
-    return VulkanLayout::FRAG_READ;
-}
-
-inline VulkanLayout getDefaultLayoutImpl(VkImageUsageFlags vkusage) {
-    TextureUsage usage{};
-    if (vkusage & VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT) {
-        usage = usage | TextureUsage::DEPTH_ATTACHMENT;
-    }
-    if (vkusage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) {
-        usage = usage | TextureUsage::COLOR_ATTACHMENT;
-    }
-    if (vkusage & VK_IMAGE_USAGE_SAMPLED_BIT) {
-        usage = usage | TextureUsage::SAMPLEABLE;
-    }
-    return getDefaultLayoutImpl(usage);
-}
-
 SamplerType getSamplerTypeFromDepth(uint32_t const depth) {
   return depth > 1 ? SamplerType::SAMPLER_2D_ARRAY
                                   : SamplerType::SAMPLER_2D;
@@ -333,7 +301,6 @@ VulkanTextureState::VulkanTextureState(VulkanStagePool& stagePool, VulkanCommand
       mYcbcr{ ycbcrConversion },
       mSoftwareYUVStaging{ stagingMemory, stagingBuffer, stagingBufferSize, stagingLogicalWidth,
               stagingLogicalHeight, std::move(ahBuffer) },
-      mDefaultLayout(getDefaultLayoutImpl(usage)),
       mUsage(usage),
       mIsProtected(isProtected) {
     assert_invariant(mTextureImageMemory == VK_NULL_HANDLE ||
@@ -686,19 +653,12 @@ void VulkanTexture::updateImage(const PixelBufferDescriptor& data, uint32_t widt
     }
 
     VulkanLayout const newLayout = VulkanLayout::TRANSFER_DST;
-    VulkanLayout nextLayout = getLayout(transitionRange.baseArrayLayer, miplevel);
     VkImageLayout const newVkLayout = fvkutils::getVkLayout(newLayout);
-
-    if (nextLayout == VulkanLayout::UNDEFINED) {
-        nextLayout = getDefaultLayout();
-    }
 
     transitionLayout(&commands, transitionRange, newLayout);
 
     vkCmdCopyBufferToImage(cmdbuf, stageSegment->buffer(), mState->mTextureImage, newVkLayout, 1,
             &copyRegion);
-
-    transitionLayout(&commands, transitionRange, nextLayout);
 }
 
 void VulkanTexture::updateImageWithBlit(const PixelBufferDescriptor& data, uint32_t width,
@@ -800,7 +760,6 @@ void VulkanTexture::updateImageWithBlit(const PixelBufferDescriptor& data, uint3
     VkImageSubresourceRange const range = { aspect, miplevel, 1, layer, layerCount };
 
     VulkanLayout const newLayout = VulkanLayout::TRANSFER_DST;
-    VulkanLayout const oldLayout = getLayout(layer, miplevel);
     transitionLayout(&commands, range, newLayout);
 
     utils::FixedCapacityVector<VkImageBlit> blitRegions(numSlices);
@@ -828,12 +787,6 @@ void VulkanTexture::updateImageWithBlit(const PixelBufferDescriptor& data, uint3
     vkCmdBlitImage(cmdbuf, stage->image(), fvkutils::getVkLayout(VulkanLayout::TRANSFER_SRC),
             mState->mTextureImage, fvkutils::getVkLayout(newLayout), numSlices, blitRegions.data(),
             VK_FILTER_NEAREST);
-
-    transitionLayout(&commands, range, oldLayout);
-}
-
-VulkanLayout VulkanTexture::getDefaultLayout() const {
-    return mState->mDefaultLayout;
 }
 
 VkImageView VulkanTexture::getAttachmentView(VkImageSubresourceRange const& range,
@@ -876,123 +829,308 @@ bool VulkanTexture::transitionLayout(VulkanCommandBuffer* commands,
 
 bool VulkanTexture::transitionLayout(VkCommandBuffer cmdbuf, VkImageSubresourceRange const& range,
         VulkanLayout newLayout) {
-    VulkanLayout const oldLayout = getLayout(range.baseArrayLayer, range.baseMipLevel);
+    if (newLayout == VulkanLayout::UNDEFINED) {
+        setLayout(range, VulkanLayout::UNDEFINED);
+        return false;
+    }
+    VkPipelineStageFlags dstStage = VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT;
+    VkAccessFlags dstAccess = 0;
+    bool isRead = false;
+    bool isWrite = false;
+    switch (newLayout) {
+        case VulkanLayout::COLOR_ATTACHMENT:
+        case VulkanLayout::COLOR_ATTACHMENT_RESOLVE:
+            dstStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+            dstAccess = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+            isRead = true;
+            isWrite = true;
+            break;
+        case VulkanLayout::DEPTH_STENCIL_ATTACHMENT:
+            dstStage = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                    VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+            dstAccess = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                    VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+            isRead = true;
+            isWrite = true;
+            break;
+        case VulkanLayout::FRAG_READ:
+        case VulkanLayout::DEPTH_SAMPLER:
+            dstStage = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+            dstAccess = VK_ACCESS_SHADER_READ_BIT;
+            isRead = true;
+            break;
+        case VulkanLayout::VERT_READ:
+            dstStage = VK_PIPELINE_STAGE_VERTEX_SHADER_BIT;
+            dstAccess = VK_ACCESS_SHADER_READ_BIT;
+            isRead = true;
+            break;
+        case VulkanLayout::STAGING:
+            dstStage = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+            dstAccess = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+            isRead = true;
+            isWrite = true;
+            break;
+        case VulkanLayout::COMPUTE_IMAGE:
+            dstStage = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+            dstAccess = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+            isRead = true;
+            isWrite = true;
+            break;
+        case VulkanLayout::TRANSFER_SRC:
+            dstStage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+            dstAccess = VK_ACCESS_TRANSFER_READ_BIT;
+            isRead = true;
+            break;
+        case VulkanLayout::TRANSFER_DST:
+            dstStage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+            dstAccess = VK_ACCESS_TRANSFER_WRITE_BIT;
+            isWrite = true;
+            break;
+        case VulkanLayout::PRESENT:
+        case VulkanLayout::UNDEFINED:
+            dstStage = VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT;
+            dstAccess = 0;
+            break;
+    }
+    VulkanBarrierCollector collector;
+    syncAccess(collector, range, newLayout, dstStage, dstAccess, isRead, isWrite);
+    bool const emitted = !collector.empty();
+    collector.flush(cmdbuf);
+    return emitted;
+}
+
+void VulkanTexture::syncAccess(VulkanBarrierCollector& collector,
+        VkImageSubresourceRange const& range, VulkanLayout const targetLayout,
+        VkPipelineStageFlags const dstStage, VkAccessFlags const dstAccess,
+        bool const isRead, bool const isWrite) {
+    VulkanAccessState& state = mState->mAccessState;
+    VkImageLayout const newVkLayout = fvkutils::getVkLayout(targetLayout);
 
     uint32_t const firstLayer = range.baseArrayLayer;
     uint32_t const lastLayer = firstLayer + range.layerCount;
     uint32_t const firstLevel = range.baseMipLevel;
     uint32_t const lastLevel = firstLevel + range.levelCount;
 
-    // If we are transitioning more than one layer/level (slice), we need to know whether they are
-    // all of the same layer.  If not, we need to transition slice-by-slice. Otherwise it would
-    // trigger the validation layer saying that the `oldLayout` provided is incorrect.
-    // TODO: transition by multiple slices with more sophisticated range finding.
-    bool transitionSliceBySlice = false;
-    for (uint32_t i = firstLayer; i < lastLayer; ++i) {
-        for (uint32_t j = firstLevel; j < lastLevel; ++j) {
-            if (oldLayout != getLayout(i, j)) {
-                transitionSliceBySlice = true;
-                break;
+    bool const coversFullImage =
+            firstLevel == 0 && range.levelCount >= mState->mFullViewRange.levelCount &&
+            firstLayer == 0 && range.layerCount >= mState->mFullViewRange.layerCount;
+
+    VulkanLayout const firstOldLayout = getLayout(firstLayer, firstLevel);
+    VkImageLayout const firstOldVkLayout = fvkutils::getVkLayout(firstOldLayout);
+    bool uniformOldVkLayout = true;
+    bool anyVkLayoutChange = (firstOldVkLayout != newVkLayout);
+    for (uint32_t layer = firstLayer; layer < lastLayer; ++layer) {
+        for (uint32_t level = firstLevel; level < lastLevel; ++level) {
+            VkImageLayout const sliceVkLayout = fvkutils::getVkLayout(getLayout(layer, level));
+            if (sliceVkLayout != firstOldVkLayout) {
+                uniformOldVkLayout = false;
+            }
+            if (sliceVkLayout != newVkLayout) {
+                anyVkLayoutChange = true;
             }
         }
     }
 
-    bool hasTransitions = false;
-    if (transitionSliceBySlice) {
-        for (uint32_t i = firstLayer; i < lastLayer; ++i) {
-            for (uint32_t j = firstLevel; j < lastLevel; ++j) {
-                VulkanLayout const layout = getLayout(i, j);
-                if (layout == newLayout) {
+    if (!anyVkLayoutChange) {
+        if (isRead && !isWrite) {
+            if (state.lastWriteStage != 0) {
+                bool const satisfied = (dstStage & state.satisfiedStages) == dstStage &&
+                        (dstAccess & state.satisfiedAccess) == dstAccess;
+                if (!satisfied) {
+                    VkImageMemoryBarrier const barrier = {
+                        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+                        .srcAccessMask = state.lastWriteAccess,
+                        .dstAccessMask = dstAccess,
+                        .oldLayout = newVkLayout,
+                        .newLayout = newVkLayout,
+                        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                        .image = mState->mTextureImage,
+                        .subresourceRange = range,
+                    };
+                    collector.addImageBarrier(state.lastWriteStage, dstStage, barrier);
+                    if (coversFullImage) {
+                        state.satisfiedStages |= dstStage;
+                        state.satisfiedAccess |= dstAccess;
+                    }
+                }
+            }
+            state.readStages |= dstStage;
+        } else if (isWrite && !isRead) {
+            bool const pureWar = (state.lastWriteStage == 0 && state.readStages != 0) ||
+                    (state.readStages != 0 &&
+                            (state.readStages & state.satisfiedStages) == state.readStages);
+            if (pureWar) {
+                collector.addExecutionDependency(state.readStages, dstStage);
+            } else if (state.lastWriteStage != 0 || state.readStages != 0) {
+                VkImageMemoryBarrier const barrier = {
+                    .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+                    .srcAccessMask = state.lastWriteAccess,
+                    .dstAccessMask = dstAccess,
+                    .oldLayout = newVkLayout,
+                    .newLayout = newVkLayout,
+                    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .image = mState->mTextureImage,
+                    .subresourceRange = range,
+                };
+                collector.addImageBarrier(
+                        state.lastWriteStage | state.readStages, dstStage, barrier);
+            }
+            if (coversFullImage) {
+                state.lastWriteStage = dstStage;
+                state.lastWriteAccess = dstAccess;
+            } else {
+                state.lastWriteStage |= dstStage;
+                state.lastWriteAccess |= dstAccess;
+            }
+            state.satisfiedStages = 0;
+            state.satisfiedAccess = 0;
+            state.readStages = 0;
+        } else if (isRead && isWrite) {
+            if (state.lastWriteStage != 0 || state.readStages != 0) {
+                VkImageMemoryBarrier const barrier = {
+                    .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+                    .srcAccessMask = state.lastWriteStage ? state.lastWriteAccess : 0u,
+                    .dstAccessMask = dstAccess,
+                    .oldLayout = newVkLayout,
+                    .newLayout = newVkLayout,
+                    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .image = mState->mTextureImage,
+                    .subresourceRange = range,
+                };
+                collector.addImageBarrier(
+                        state.lastWriteStage | state.readStages, dstStage, barrier);
+            }
+            if (coversFullImage) {
+                state.lastWriteStage = dstStage;
+                state.lastWriteAccess = dstAccess;
+            } else {
+                state.lastWriteStage |= dstStage;
+                state.lastWriteAccess |= dstAccess;
+            }
+            state.satisfiedStages = 0;
+            state.satisfiedAccess = 0;
+            state.readStages = 0;
+        }
+        setLayout(range, targetLayout);
+        return;
+    }
+
+    VkPipelineStageFlags srcStage = state.lastWriteStage | state.readStages;
+    VkAccessFlags srcAccess = state.lastWriteStage ? state.lastWriteAccess : 0u;
+    if (srcStage == 0) {
+        srcStage = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+        srcAccess = 0;
+    }
+
+    if (uniformOldVkLayout) {
+        VkImageMemoryBarrier const barrier = {
+            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+            .srcAccessMask = srcAccess,
+            .dstAccessMask = dstAccess,
+            .oldLayout = firstOldVkLayout,
+            .newLayout = newVkLayout,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = mState->mTextureImage,
+            .subresourceRange = range,
+        };
+        collector.addImageBarrier(srcStage, dstStage, barrier);
+    } else {
+        for (uint32_t layer = firstLayer; layer < lastLayer; ++layer) {
+            for (uint32_t level = firstLevel; level < lastLevel; ++level) {
+                VkImageLayout const sliceOldVkLayout =
+                        fvkutils::getVkLayout(getLayout(layer, level));
+                if (sliceOldVkLayout == newVkLayout && state.lastWriteStage == 0 &&
+                        state.readStages == 0) {
                     continue;
                 }
-                hasTransitions = hasTransitions || fvkutils::transitionLayout(cmdbuf, {
+                VkImageMemoryBarrier const barrier = {
+                    .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+                    .srcAccessMask = srcAccess,
+                    .dstAccessMask = dstAccess,
+                    .oldLayout = sliceOldVkLayout,
+                    .newLayout = newVkLayout,
+                    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                     .image = mState->mTextureImage,
-                    .oldLayout = layout,
-                    .newLayout = newLayout,
-                    .subresources = {
+                    .subresourceRange = {
                         .aspectMask = range.aspectMask,
-                        .baseMipLevel = j,
+                        .baseMipLevel = level,
                         .levelCount = 1,
-                        .baseArrayLayer = i,
+                        .baseArrayLayer = layer,
                         .layerCount = 1,
                     },
-                });
+                };
+                collector.addImageBarrier(srcStage, dstStage, barrier);
             }
         }
-    } else if (newLayout != oldLayout) {
-        hasTransitions = fvkutils::transitionLayout(cmdbuf, {
-            .image = mState->mTextureImage,
-            .oldLayout = oldLayout,
-            .newLayout = newLayout,
-            .subresources = range,
-        });
     }
 
-    // Even if we didn't carry out the transition, we should assume that the new layout is defined
-    // through this call.
-    setLayout(range, newLayout);
+    setLayout(range, targetLayout);
 
-    if (hasTransitions) {
-#if FVK_ENABLED(FVK_DEBUG_LAYOUT_TRANSITION)
-        FVK_LOGD << "transition texture=" << mState->mTextureImage << " (" << range.baseArrayLayer
-                 << "," << range.baseMipLevel << ")" << " count=(" << range.layerCount << ","
-                 << range.levelCount << ")" << " from=" << oldLayout << " to=" << newLayout
-                 << " format=" << mState->mVkFormat << " depth="
-                 << fvkutils::isVkDepthFormat(mState->mVkFormat)
-                 << " slice-by-slice=" << transitionSliceBySlice;
-#endif
+    if (isWrite) {
+        if (coversFullImage) {
+            state.lastWriteStage = dstStage;
+            state.lastWriteAccess = dstAccess;
+        } else {
+            state.lastWriteStage |= dstStage;
+            state.lastWriteAccess |= dstAccess;
+        }
+        state.satisfiedStages = 0;
+        state.satisfiedAccess = 0;
+        state.readStages = 0;
+    } else if (isRead) {
+        if (coversFullImage) {
+            state.lastWriteStage = dstStage;
+            state.lastWriteAccess = 0;
+            state.satisfiedStages = dstStage;
+            state.satisfiedAccess = dstAccess;
+            state.readStages = dstStage;
+        } else {
+            state.lastWriteStage |= dstStage;
+            state.satisfiedStages = 0;
+            state.satisfiedAccess = 0;
+            state.readStages |= dstStage;
+        }
     } else {
-#if FVK_ENABLED(FVK_DEBUG_LAYOUT_TRANSITION)
-        FVK_LOGD << "transition texture=" << mState->mTextureImage << " (" << range.baseArrayLayer
-                 << "," << range.baseMipLevel << ")" << " count=(" << range.layerCount << ","
-                 << range.levelCount << ")" << " to=" << newLayout
-                 << " is skipped because of no change in layout";
-#endif
+        state = {};
     }
-
-    return hasTransitions;
 }
 
-void VulkanTexture::samplerToAttachmentBarrier(VulkanCommandBuffer* commands,
+void VulkanTexture::syncReadback(VkCommandBuffer const cmdbuf,
         VkImageSubresourceRange const& range) {
-    VkCommandBuffer const cmdbuf = commands->buffer();
-    VkImageLayout const layout =
-            fvkutils::getVkLayout(getLayout(range.baseArrayLayer, range.baseMipLevel));
-    VkImageMemoryBarrier barrier = {
-        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
-        .srcAccessMask = VK_ACCESS_SHADER_READ_BIT,
-        .dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-        .oldLayout = layout,
-        .newLayout = layout,
-        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-        .image = mState->mTextureImage,
-        .subresourceRange = range,
-    };
-    vkCmdPipelineBarrier(cmdbuf, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-            VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
-                    VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-            0, 0, nullptr, 0, nullptr, 1, &barrier);
+    VulkanBarrierCollector collector;
+    syncAccess(collector, range, VulkanLayout::TRANSFER_SRC,
+            VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+            /*isRead=*/true, /*isWrite=*/false);
+    collector.flush(cmdbuf);
 }
 
-void VulkanTexture::attachmentToSamplerBarrier(VulkanCommandBuffer* commands,
-        VkImageSubresourceRange const& range) {
-    VkCommandBuffer const cmdbuf = commands->buffer();
-    VkImageLayout const layout
-            = fvkutils::getVkLayout(getLayout(range.baseArrayLayer, range.baseMipLevel));
-    VkImageMemoryBarrier barrier = {
-        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
-        .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-        .dstAccessMask = VK_ACCESS_SHADER_READ_BIT,
-        .oldLayout = layout,
-        .newLayout = layout,
-        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-        .image = mState->mTextureImage,
-        .subresourceRange = range,
-    };
-    vkCmdPipelineBarrier(cmdbuf, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1, &barrier);
+void VulkanTexture::recordAttachmentAccess(VkImageSubresourceRange const& range,
+        VulkanLayout const finalLayout, VkPipelineStageFlags const stage,
+        VkAccessFlags const access, bool const isWrite) {
+    setLayout(range, finalLayout);
+    VulkanAccessState& state = mState->mAccessState;
+    bool const coversFullImage =
+            range.baseMipLevel == 0 && range.levelCount >= mState->mFullViewRange.levelCount &&
+            range.baseArrayLayer == 0 && range.layerCount >= mState->mFullViewRange.layerCount;
+    if (isWrite) {
+        if (coversFullImage) {
+            state.lastWriteStage = stage;
+            state.lastWriteAccess = access;
+        } else {
+            state.lastWriteStage |= stage;
+            state.lastWriteAccess |= access;
+        }
+        state.satisfiedStages = 0;
+        state.satisfiedAccess = 0;
+        state.readStages = 0;
+    } else {
+        state.readStages |= stage;
+    }
 }
 
 void VulkanTexture::setLayout(VkImageSubresourceRange const& range, VulkanLayout newLayout) {

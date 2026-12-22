@@ -62,7 +62,8 @@ void getTransformedConstantInst(Program::SpecializationConstant const& value, ui
 
 void workaroundSpecConstant(Program::ShaderBlob const& blob,
         utils::FixedCapacityVector<Program::SpecializationConstant> const& specConstants,
-        std::vector<uint32_t>& output) {
+        std::vector<uint32_t>& output,
+        math::uint3 const computeGroupSize) {
     using WordMap = std::unordered_map<uint32_t, uint32_t>;
     constexpr size_t HEADER_SIZE = 5;
 
@@ -110,11 +111,30 @@ void workaroundSpecConstant(Program::ShaderBlob const& blob,
                 if (wordCount >= minWordCount) {
                     uint32_t const targetVar = data[cursor + 2];
                     WordMap::const_iterator const idItr = varToIdMap.find(targetVar);
-                    if (idItr != varToIdMap.end() && idItr->second < specConstants.size()) {
-                        auto const& val = specConstants[idItr->second];
-                        uint32_t const requiredWords = std::holds_alternative<bool>(val) ? 3 : 4;
-                        if (wordCount >= requiredWords) {
-                            getTransformedConstantInst(val, &outputData[outputCursor]);
+                    if (idItr != varToIdMap.end()) {
+                        uint32_t const specId = idItr->second;
+                        Program::SpecializationConstant val{ uint32_t(1) };
+                        bool hasVal = true;
+                        if (specId == Program::COMPUTE_GROUP_SIZE_SPEC_ID_X &&
+                                computeGroupSize.x > 0) {
+                            val = computeGroupSize.x;
+                        } else if (specId == Program::COMPUTE_GROUP_SIZE_SPEC_ID_Y &&
+                                computeGroupSize.y > 0) {
+                            val = computeGroupSize.y;
+                        } else if (specId == Program::COMPUTE_GROUP_SIZE_SPEC_ID_Z &&
+                                computeGroupSize.z > 0) {
+                            val = computeGroupSize.z;
+                        } else if (specId < specConstants.size()) {
+                            val = specConstants[specId];
+                        } else {
+                            hasVal = false;
+                        }
+                        if (hasVal) {
+                            uint32_t const requiredWords =
+                                    std::holds_alternative<bool>(val) ? 3 : 4;
+                            if (wordCount >= requiredWords) {
+                                getTransformedConstantInst(val, &outputData[outputCursor]);
+                            }
                         }
                     }
                 }
@@ -141,6 +161,30 @@ void workaroundSpecConstant(Program::ShaderBlob const& blob,
         cursor += wordCount;
     }
     output.resize(outputCursor);
+}
+
+void scanDescriptorSetMask(uint32_t const* const data, size_t const wordCount,
+        utils::bitset8& outMask) noexcept {
+    constexpr size_t HEADER_SIZE = 5;
+    if (wordCount < HEADER_SIZE || data[0] != spv::MagicNumber) {
+        return;
+    }
+    for (size_t cursor = HEADER_SIZE; cursor < wordCount;) {
+        uint32_t const inst = data[cursor];
+        uint16_t const wc = static_cast<uint16_t>(inst >> 16);
+        uint16_t const op = static_cast<uint16_t>(inst & 0xFFFFu);
+        if (wc == 0 || cursor + wc > wordCount) {
+            break;
+        }
+        if (op == spv::Op::OpDecorate && wc >= 4 &&
+                data[cursor + 2] == spv::Decoration::DecorationDescriptorSet &&
+                data[cursor + 3] < MAX_DESCRIPTOR_SET_COUNT) {
+            outMask.set(data[cursor + 3]);
+        } else if (op == spv::Op::OpFunction) {
+            break;
+        }
+        cursor += wc;
+    }
 }
 
 } // namespace filament::backend::fvkutils

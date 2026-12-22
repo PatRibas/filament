@@ -374,16 +374,7 @@ void VulkanReadData::run(fvkmemory::resource_ptr<VulkanTexture> srcTexture, uint
                     .baseArrayLayer = layer,
                     .layerCount = 1,
                 };
-                VulkanLayout const srcLayout = texPtr->getLayout(layer, level);
-                if (!texPtr->transitionLayout(cmdbuffer, srcRange, VulkanLayout::TRANSFER_SRC)) {
-                    VkMemoryBarrier const barrier = {
-                        .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
-                        .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,
-                        .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
-                    };
-                    vkCmdPipelineBarrier(cmdbuffer, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                            VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &barrier, 0, nullptr, 0, nullptr);
-                }
+                texPtr->syncReadback(cmdbuffer, srcRange);
 
                 uint32_t const mipHeight = std::max(1u, texPtr->height >> level);
                 VkBufferImageCopy const region = {
@@ -410,7 +401,6 @@ void VulkanReadData::run(fvkmemory::resource_ptr<VulkanTexture> srcTexture, uint
                 vkCmdCopyImageToBuffer(cmdbuffer, texPtr->getVkImage(),
                         fvkutils::getVkLayout(VulkanLayout::TRANSFER_SRC), stagingBuffer, 1,
                         &region);
-                texPtr->transitionLayout(cmdbuffer, srcRange, srcLayout);
             },
             [width, height, swizzle, bpp, componentType, componentCount](
                     PixelBufferDescriptor& pbd, uint8_t const* srcPixels, bool hostCachedStaging) {
@@ -440,6 +430,7 @@ void VulkanReadData::run(fvkmemory::resource_ptr<VulkanBufferObject> srcBufferOb
         return;
     }
 
+    VulkanBufferObject* const bufPtr = srcBufferObject.get();
     VkBuffer const srcVkBuffer = srcBufferObject->getVkBuffer();
     Request req{
         .srcBufferObject = std::move(srcBufferObject),
@@ -447,18 +438,7 @@ void VulkanReadData::run(fvkmemory::resource_ptr<VulkanBufferObject> srcBufferOb
     submitReadback(
             size, std::move(req), std::move(bd),
             [&](VkCommandBuffer cmdbuffer, VkBuffer stagingBuffer) {
-                VkBufferMemoryBarrier const barrier = {
-                    .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
-                    .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,
-                    .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
-                    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                    .buffer = srcVkBuffer,
-                    .offset = offset,
-                    .size = size,
-                };
-                vkCmdPipelineBarrier(cmdbuffer, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                        VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 1, &barrier, 0, nullptr);
+                bufPtr->syncReadback(cmdbuffer, offset, size);
 
                 VkBufferCopy const region = {
                     .srcOffset = offset,

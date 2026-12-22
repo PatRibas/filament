@@ -60,7 +60,7 @@ private:
         uint64_t immutableSamplerHash = 0;
         uint64_t padding = 0;
     };
-    static_assert(sizeof(LayoutKey) == 128);
+    static_assert(sizeof(LayoutKey) == 144);
 
     using LayoutKeyHashFn = utils::hash::MurmurHashFn<LayoutKey>;
     struct LayoutKeyEqual {

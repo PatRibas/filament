@@ -159,12 +159,12 @@ private:
         Platform::ExternalImageHandle ahbuffer;
     } mSoftwareYUVStaging;
 
-    VulkanLayout const mDefaultLayout;
     VkImageUsageFlags const mUsage;
     bool const mIsProtected;
 
     // Track the image layout of each subresource using a sparse range map.
     utils::RangeMap<uint32_t, VulkanLayout> mSubresourceLayouts;
+    VulkanAccessState mAccessState;
     using ImageViewHash = utils::hash::MurmurHashFn<ImageViewKey>;
     std::unordered_map<ImageViewKey, VkImageView, ImageViewHash> mCachedImageViews;
 
@@ -221,10 +221,6 @@ struct VulkanTexture : public HwTexture, fvkmemory::Resource {
         }
         return VulkanLayout::FRAG_READ;
     }
-
-    // Returns the layout for the intended use of this texture (and not the expected layout at the
-    // time of the call.
-    VulkanLayout getDefaultLayout() const;
 
     // Gets or creates a cached VkImageView for a subresource that can be used as a render
     // target attachment.  Unlike the primary image view, this always the identity swizzle.
@@ -307,11 +303,14 @@ struct VulkanTexture : public HwTexture, fvkmemory::Resource {
     bool transitionLayout(VkCommandBuffer cmdbuf, VkImageSubresourceRange const& range,
             VulkanLayout newLayout);
 
-    void attachmentToSamplerBarrier(VulkanCommandBuffer* commands,
-            VkImageSubresourceRange const& range);
+    void syncAccess(VulkanBarrierCollector& collector, VkImageSubresourceRange const& range,
+            VulkanLayout targetLayout, VkPipelineStageFlags dstStage, VkAccessFlags dstAccess,
+            bool isRead, bool isWrite);
 
-    void samplerToAttachmentBarrier(VulkanCommandBuffer* commands,
-            VkImageSubresourceRange const& range);
+    void syncReadback(VkCommandBuffer cmdbuf, VkImageSubresourceRange const& range);
+
+    void recordAttachmentAccess(VkImageSubresourceRange const& range, VulkanLayout finalLayout,
+            VkPipelineStageFlags stage, VkAccessFlags access, bool isWrite);
 
     // Returns the preferred data plane of interest for all image views.
     // For now this always returns either DEPTH or COLOR.

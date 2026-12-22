@@ -77,7 +77,7 @@ public:
     void unbind(uint8_t setIndex);
 
     void commit(VulkanCommandBuffer* commands, VkPipelineLayout pipelineLayout,
-            fvkutils::DescriptorSetMask const& setMask);
+            fvkutils::DescriptorSetMask const& setMask, VkPipelineBindPoint bindPoint);
 
     fvkmemory::resource_ptr<VulkanDescriptorSet> createSet(Handle<HwDescriptorSet> handle,
             fvkmemory::resource_ptr<VulkanDescriptorSetLayout> layout);
@@ -98,9 +98,24 @@ public:
     // sets that are bound in the command buffer; see mLastBoundInfo for those.
     DescriptorSetArray const& getStashedSets() const { return mStashedSets; }
 
+    // Returns the set active at `index` for `bindPoint` in `commands`: either newly stashed by
+    // bind(), or still bound from an earlier commit in the same command buffer.
+    VulkanDescriptorSet* getBoundSet(VulkanCommandBuffer const& commands,
+            VkPipelineBindPoint bindPoint, size_t index) const noexcept;
+
     void gc();
 
-    void resetCachedState() noexcept { mLastBoundInfo = {}; }
+    // Clears cached Vulkan bindings so the next commit() re-binds on a new command-buffer slice,
+    // while keeping `boundSets` and `age` intact so sets not re-stashed by the frontend (such as
+    // per-view) are still re-bound within the same command buffer. A new command buffer has a
+    // distinct `age` and discards `boundSets` in commit().
+    void resetCachedState() noexcept {
+        for (auto& bound : mLastBoundInfo) {
+            bound.pipelineLayout = VK_NULL_HANDLE;
+            bound.boundWithLayout = {};
+            bound.boundVkSets = {};
+        }
+    }
 
 private:
     void copySet(VkDescriptorSet srcSet, VkDescriptorSet destSet,
@@ -120,7 +135,7 @@ private:
     // What vkCmdBindDescriptorSets has bound in the command buffer of age `age`. Descriptor set
     // bindings persist across draws (and pipeline layout changes, see commit()) within a command
     // buffer, but not across command buffers, so commit() discards this when the age changes.
-    struct {
+    struct BoundInfo {
         // Age 0 is never handed out, so the initial value never matches a command buffer.
         uint64_t age = 0;
         // The pipeline layout of the most recent commit.
@@ -136,7 +151,8 @@ private:
         // place. A VkDescriptorSet is only recycled once no command buffer can use it, so within
         // one command buffer equal handles mean the same descriptors.
         std::array<VkDescriptorSet, UNIQUE_DESCRIPTOR_SET_COUNT> boundVkSets = {};
-    } mLastBoundInfo;
+    };
+    std::array<BoundInfo, 2> mLastBoundInfo = {};
 };
 
 }// namespace filament::backend

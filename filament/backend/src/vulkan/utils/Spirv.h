@@ -19,8 +19,11 @@
 
 #include <backend/Program.h>
 
+#include <utils/bitset.h>
 #include <utils/FixedCapacityVector.h>
 
+#include <cstddef>
+#include <cstdint>
 #include <vector>
 
 namespace filament::backend::fvkutils {
@@ -38,7 +41,13 @@ namespace filament::backend::fvkutils {
 //      (b/310603393).
 void workaroundSpecConstant(Program::ShaderBlob const& blob,
         utils::FixedCapacityVector<Program::SpecializationConstant> const& specConstants,
-        std::vector<uint32_t>& output);
+        std::vector<uint32_t>& output,
+        math::uint3 computeGroupSize = { 0, 0, 0 });
+
+// Scans SPIR-V OpDecorate instructions for DecorationDescriptorSet and sets the corresponding
+// bits in `outMask`. Used as a fallback for raw SPIR-V compute programs without layout metadata.
+void scanDescriptorSetMask(uint32_t const* data, size_t wordCount,
+        utils::bitset8& outMask) noexcept;
 
 // bindings for UBO, samplers, input attachment
 // This is no longer needed after the descriptor set refactor, but the code is good for reference.

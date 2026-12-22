@@ -93,24 +93,180 @@ std::pair<CString, Timestamp> const& VulkanGroupMarkers::top() const {
 
 bool VulkanGroupMarkers::empty() const noexcept { return mMarkers.empty(); }
 
+void VulkanBarrierCollector::addExecutionDependency(
+        VkPipelineStageFlags const srcStage, VkPipelineStageFlags const dstStage) noexcept {
+    if (srcStage && dstStage) {
+        srcStageMask |= srcStage;
+        dstStageMask |= dstStage;
+    }
+}
+
+void VulkanBarrierCollector::addBufferBarrier(VkPipelineStageFlags const srcStage,
+        VkPipelineStageFlags const dstStage, VkBufferMemoryBarrier const& barrier) {
+    srcStageMask |= srcStage;
+    dstStageMask |= dstStage;
+    for (auto& existing : bufferBarriers) {
+        if (existing.buffer == barrier.buffer &&
+                existing.offset == barrier.offset &&
+                existing.size == barrier.size) {
+            existing.srcAccessMask |= barrier.srcAccessMask;
+            existing.dstAccessMask |= barrier.dstAccessMask;
+            return;
+        }
+    }
+    bufferBarriers.push_back(barrier);
+}
+
+void VulkanBarrierCollector::addImageBarrier(VkPipelineStageFlags const srcStage,
+        VkPipelineStageFlags const dstStage, VkImageMemoryBarrier const& barrier) {
+    srcStageMask |= srcStage;
+    dstStageMask |= dstStage;
+    for (auto& existing : imageBarriers) {
+        if (existing.image == barrier.image &&
+                existing.subresourceRange.aspectMask == barrier.subresourceRange.aspectMask &&
+                existing.subresourceRange.baseMipLevel == barrier.subresourceRange.baseMipLevel &&
+                existing.subresourceRange.levelCount == barrier.subresourceRange.levelCount &&
+                existing.subresourceRange.baseArrayLayer ==
+                        barrier.subresourceRange.baseArrayLayer &&
+                existing.subresourceRange.layerCount == barrier.subresourceRange.layerCount &&
+                existing.newLayout == barrier.oldLayout) {
+            existing.newLayout = barrier.newLayout;
+            existing.srcAccessMask |= barrier.srcAccessMask;
+            existing.dstAccessMask |= barrier.dstAccessMask;
+            return;
+        }
+    }
+    imageBarriers.push_back(barrier);
+}
+
+void VulkanBarrierCollector::flush(VkCommandBuffer const cmdbuffer) noexcept {
+    if (empty()) {
+        return;
+    }
+    assert_invariant(srcStageMask != 0 && dstStageMask != 0);
+    vkCmdPipelineBarrier(cmdbuffer, srcStageMask, dstStageMask, 0,
+            0, nullptr,
+            uint32_t(bufferBarriers.size()),
+            bufferBarriers.empty() ? nullptr : bufferBarriers.data(),
+            uint32_t(imageBarriers.size()),
+            imageBarriers.empty() ? nullptr : imageBarriers.data());
+    clear();
+}
+
+void VulkanBarrierCollector::clear() noexcept {
+    srcStageMask = 0;
+    dstStageMask = 0;
+    bufferBarriers.clear();
+    imageBarriers.clear();
+}
+
+void syncVulkanBufferAccess(VulkanAccessState& state, VkBuffer const buffer,
+        VkDeviceSize const offset, VkDeviceSize const size, VkDeviceSize const wholeSize,
+        VkPipelineStageFlags const dstStage, VkAccessFlags const dstAccess,
+        bool const isRead, bool const isWrite, VulkanBarrierCollector& collector) {
+    bool const coversWhole =
+            offset == 0 && (size == VK_WHOLE_SIZE || size >= wholeSize);
+
+    if (isRead && !isWrite) {
+        if (state.lastWriteStage != 0) {
+            bool const satisfied = (dstStage & state.satisfiedStages) == dstStage &&
+                    (dstAccess & state.satisfiedAccess) == dstAccess;
+            if (!satisfied) {
+                VkBufferMemoryBarrier const barrier = {
+                    .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+                    .srcAccessMask = state.lastWriteAccess,
+                    .dstAccessMask = dstAccess,
+                    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .buffer = buffer,
+                    .offset = 0,
+                    .size = VK_WHOLE_SIZE,
+                };
+                collector.addBufferBarrier(state.lastWriteStage, dstStage, barrier);
+                state.satisfiedStages |= dstStage;
+                state.satisfiedAccess |= dstAccess;
+            }
+        }
+        state.readStages |= dstStage;
+        return;
+    }
+
+    if (isWrite && !isRead) {
+        bool const pureWar = (state.lastWriteStage == 0 && state.readStages != 0) ||
+                (state.readStages != 0 &&
+                        (state.readStages & state.satisfiedStages) == state.readStages);
+        if (pureWar) {
+            collector.addExecutionDependency(state.readStages, dstStage);
+        } else if (state.lastWriteStage != 0 || state.readStages != 0) {
+            VkBufferMemoryBarrier const barrier = {
+                .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+                .srcAccessMask = state.lastWriteAccess,
+                .dstAccessMask = dstAccess,
+                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .buffer = buffer,
+                .offset = offset,
+                .size = size,
+            };
+            collector.addBufferBarrier(
+                    state.lastWriteStage | state.readStages, dstStage, barrier);
+        }
+    } else if (isRead && isWrite) {
+        if (state.lastWriteStage != 0 || state.readStages != 0) {
+            VkBufferMemoryBarrier const barrier = {
+                .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+                .srcAccessMask = state.lastWriteStage ? state.lastWriteAccess : 0u,
+                .dstAccessMask = dstAccess,
+                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .buffer = buffer,
+                .offset = offset,
+                .size = size,
+            };
+            collector.addBufferBarrier(
+                    state.lastWriteStage | state.readStages, dstStage, barrier);
+        }
+    }
+
+    if (isWrite) {
+        if (coversWhole) {
+            state.lastWriteStage = dstStage;
+            state.lastWriteAccess = dstAccess;
+        } else {
+            state.lastWriteStage |= dstStage;
+            state.lastWriteAccess |= dstAccess;
+        }
+        state.satisfiedStages = 0;
+        state.satisfiedAccess = 0;
+        state.readStages = 0;
+    }
+}
+
 VulkanCommandBuffer::VulkanCommandBuffer(VulkanContext const& context,
         VulkanFencePool& fencePool, VkDevice device, VkQueue queue,
         VkCommandPool pool, VulkanSemaphoreManager* semaphoreManager,
         bool isProtected)
     : mContext(context),
       mFencePool(fencePool),
+      mDevice(device),
+      mPool(pool),
       mMarkerCount(0),
       mIsProtected(isProtected),
       mQueue(queue),
       mSemaphoreManager(semaphoreManager),
-      mBuffer(createCommandBuffer(device, pool)),
       mSubmission(semaphoreManager->acquire()),
       mAge(0) {
+    mCmdBuffers.reserve(16);
+    mCmdBuffers.push_back(createCommandBuffer(device, pool));
     mFenceStatus = mFencePool.acquireFenceStatus();
 }
 
 void VulkanCommandBuffer::reset() noexcept {
     mMarkerCount = 0;
+    mInRenderPassSlice = false;
+    mActiveSlice = 0;
+    mPrePassSlice = 0;
+    mPrePassBarriers.clear();
     mResources.clear();
     mWaitSemaphores.clear();
     mWaitSemaphoreStages.clear();
@@ -126,68 +282,99 @@ void VulkanCommandBuffer::reset() noexcept {
 }
 
 void VulkanCommandBuffer::pushMarker(char const* marker) noexcept {
+    VkCommandBuffer const cmdbuf = buffer();
     if (mContext.isDebugUtilsEnabled()) {
         VkDebugUtilsLabelEXT labelInfo = {
                 .sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT,
                 .pLabelName = marker,
                 .color = {0, 1, 0, 1},
         };
-        vkCmdBeginDebugUtilsLabelEXT(mBuffer, &labelInfo);
+        vkCmdBeginDebugUtilsLabelEXT(cmdbuf, &labelInfo);
     } else if (mContext.isDebugMarkersSupported()) {
         VkDebugMarkerMarkerInfoEXT markerInfo = {
                 .sType = VK_STRUCTURE_TYPE_DEBUG_MARKER_MARKER_INFO_EXT,
                 .pMarkerName = marker,
                 .color = {0.0f, 1.0f, 0.0f, 1.0f},
         };
-        vkCmdDebugMarkerBeginEXT(mBuffer, &markerInfo);
+        vkCmdDebugMarkerBeginEXT(cmdbuf, &markerInfo);
     }
     mMarkerCount++;
 }
 
 void VulkanCommandBuffer::popMarker() noexcept{
     assert_invariant(mMarkerCount > 0);
+    VkCommandBuffer const cmdbuf = buffer();
     if (mContext.isDebugUtilsEnabled()) {
-        vkCmdEndDebugUtilsLabelEXT(mBuffer);
+        vkCmdEndDebugUtilsLabelEXT(cmdbuf);
     } else if (mContext.isDebugMarkersSupported()) {
-        vkCmdDebugMarkerEndEXT(mBuffer);
+        vkCmdDebugMarkerEndEXT(cmdbuf);
     }
     mMarkerCount--;
 }
 
 void VulkanCommandBuffer::insertEvent(char const* marker) noexcept {
+    VkCommandBuffer const cmdbuf = buffer();
     if (mContext.isDebugUtilsEnabled()) {
         VkDebugUtilsLabelEXT labelInfo = {
                 .sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT,
                 .pLabelName = marker,
                 .color = {1, 1, 0, 1},
         };
-        vkCmdInsertDebugUtilsLabelEXT(mBuffer, &labelInfo);
+        vkCmdInsertDebugUtilsLabelEXT(cmdbuf, &labelInfo);
     } else if (mContext.isDebugMarkersSupported()) {
         VkDebugMarkerMarkerInfoEXT markerInfo = {
                 .sType = VK_STRUCTURE_TYPE_DEBUG_MARKER_MARKER_INFO_EXT,
                 .pMarkerName = marker,
                 .color = {0.0f, 1.0f, 0.0f, 1.0f},
         };
-        vkCmdDebugMarkerInsertEXT(mBuffer, &markerInfo);
+        vkCmdDebugMarkerInsertEXT(cmdbuf, &markerInfo);
     }
 }
 
 void VulkanCommandBuffer::begin(uint64_t age) noexcept {
     mAge = age;
+    mActiveSlice = 0;
+    mPrePassSlice = 0;
+    mInRenderPassSlice = false;
+    mPrePassBarriers.clear();
     // Begin writing into the command buffer.
     VkCommandBufferBeginInfo const binfo{
         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
         .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
     };
-    vkBeginCommandBuffer(mBuffer, &binfo);
+    vkBeginCommandBuffer(mCmdBuffers[0], &binfo);
+}
+
+void VulkanCommandBuffer::beginRenderPassSlice() noexcept {
+    assert_invariant(!mInRenderPassSlice);
+    mPrePassSlice = mActiveSlice;
+    mActiveSlice++;
+    if (mActiveSlice >= mCmdBuffers.size()) {
+        mCmdBuffers.push_back(createCommandBuffer(mDevice, mPool));
+    }
+    VkCommandBufferBeginInfo const binfo{
+        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+        .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+    };
+    vkBeginCommandBuffer(mCmdBuffers[mActiveSlice], &binfo);
+    mInRenderPassSlice = true;
+    mPrePassBarriers.clear();
+}
+
+void VulkanCommandBuffer::endRenderPassSlice() noexcept {
+    assert_invariant(mInRenderPassSlice);
+    mPrePassBarriers.flush(mCmdBuffers[mPrePassSlice]);
+    vkEndCommandBuffer(mCmdBuffers[mPrePassSlice]);
+    mInRenderPassSlice = false;
 }
 
 fvkmemory::resource_ptr<VulkanSemaphore> VulkanCommandBuffer::submit() {
+    assert_invariant(!mInRenderPassSlice);
     while (mMarkerCount > 0) {
         popMarker();
     }
 
-    vkEndCommandBuffer(mBuffer);
+    vkEndCommandBuffer(mCmdBuffers[mActiveSlice]);
 
     VkSemaphore submissionSemaphore = mSubmission->getVkSemaphore();
     VkSubmitInfo submitInfo{
@@ -195,8 +382,8 @@ fvkmemory::resource_ptr<VulkanSemaphore> VulkanCommandBuffer::submit() {
         .waitSemaphoreCount = mWaitSemaphores.size(),
         .pWaitSemaphores = mWaitSemaphores.data(),
         .pWaitDstStageMask = mWaitSemaphoreStages.data(),
-        .commandBufferCount = 1u,
-        .pCommandBuffers = &mBuffer,
+        .commandBufferCount = mActiveSlice + 1u,
+        .pCommandBuffers = mCmdBuffers.data(),
         .signalSemaphoreCount = 1u,
         .pSignalSemaphores = &submissionSemaphore,
     };
@@ -211,7 +398,8 @@ fvkmemory::resource_ptr<VulkanSemaphore> VulkanCommandBuffer::submit() {
     }
 
 #if FVK_ENABLED(FVK_DEBUG_COMMAND_BUFFER)
-    FVK_LOGI << "Submitting cmdbuffer=" << mBuffer
+    FVK_LOGI << "Submitting cmdbuffer=" << mCmdBuffers[0]
+             << " slices=" << (mActiveSlice + 1u)
              << " wait=(";
     for (size_t s = 0, count = mWaitSemaphores.size(); s < count; ++s) {
         FVK_LOGI << "\tsemaphore=" << mWaitSemaphores[s] << "|stage="
@@ -496,7 +684,9 @@ bool VulkanCommands::flush() {
             // vertex/fragment work).
             pool->getRecording().acquire(mLastSubmit);
             pool->waitFor(mLastSubmit->getVkSemaphore(),
-                    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT);
+                    VK_PIPELINE_STAGE_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |
+                    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
+                    VK_PIPELINE_STAGE_TRANSFER_BIT);
         }
         flushedFenceStatus = pool->getRecording().getFenceStatus();
         auto dependency = pool->flush();

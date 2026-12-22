@@ -54,9 +54,6 @@ inline void blitFast(VulkanCommandBuffer* commands, VkImageAspectFlags aspect, V
     VkImageSubresourceRange const srcRange = src.getSubresourceRange();
     VkImageSubresourceRange const dstRange = dst.getSubresourceRange();
 
-    VulkanLayout oldSrcLayout = src.getLayout();
-    VulkanLayout oldDstLayout = dst.getLayout();
-
     src.texture->transitionLayout(commands, srcRange, VulkanLayout::TRANSFER_SRC);
     dst.texture->transitionLayout(commands, dstRange, VulkanLayout::TRANSFER_DST);
 
@@ -70,16 +67,6 @@ inline void blitFast(VulkanCommandBuffer* commands, VkImageAspectFlags aspect, V
             src.getImage(), fvkutils::getVkLayout(VulkanLayout::TRANSFER_SRC),
             dst.getImage(), fvkutils::getVkLayout(VulkanLayout::TRANSFER_DST),
             1, blitRegions, filter);
-
-    if (oldSrcLayout == VulkanLayout::UNDEFINED) {
-        oldSrcLayout = src.texture->getDefaultLayout();
-    }
-    if (oldDstLayout == VulkanLayout::UNDEFINED) {
-        oldDstLayout = dst.texture->getDefaultLayout();
-    }
-
-    src.texture->transitionLayout(commands, srcRange, oldSrcLayout);
-    dst.texture->transitionLayout(commands, dstRange, oldDstLayout);
 }
 
 inline void resolveFast(VulkanCommandBuffer* commands, VkImageAspectFlags aspect,
@@ -95,9 +82,6 @@ inline void resolveFast(VulkanCommandBuffer* commands, VkImageAspectFlags aspect
     VkImageSubresourceRange const srcRange = src.getSubresourceRange();
     VkImageSubresourceRange const dstRange = dst.getSubresourceRange();
 
-    VulkanLayout oldSrcLayout = src.getLayout();
-    VulkanLayout oldDstLayout = dst.getLayout();
-
     src.texture->transitionLayout(commands, srcRange, VulkanLayout::TRANSFER_SRC);
     dst.texture->transitionLayout(commands, dstRange, VulkanLayout::TRANSFER_DST);
 
@@ -111,17 +95,9 @@ inline void resolveFast(VulkanCommandBuffer* commands, VkImageAspectFlags aspect
             .extent = { src.getExtent2D().width, src.getExtent2D().height, 1 },
     }};
     vkCmdResolveImage(cmdbuffer,
-            src.getImage(), fvkutils::getVkLayout(src.getLayout()),
+            src.getImage(), fvkutils::getVkLayout(VulkanLayout::TRANSFER_SRC),
             dst.getImage(), fvkutils::getVkLayout(VulkanLayout::TRANSFER_DST),
             1, resolveRegions);
-    if (oldSrcLayout == VulkanLayout::UNDEFINED) {
-        oldSrcLayout = src.texture->getDefaultLayout();
-    }
-    if (oldDstLayout == VulkanLayout::UNDEFINED) {
-        oldDstLayout = dst.texture->getDefaultLayout();
-    }
-    src.texture->transitionLayout(commands, srcRange, oldSrcLayout);
-    dst.texture->transitionLayout(commands, dstRange, oldDstLayout);
 }
 
 struct BlitterUniforms {

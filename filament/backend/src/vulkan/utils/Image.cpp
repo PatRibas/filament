@@ -48,8 +48,8 @@ getVkTransition(const VulkanLayoutTransition& transition) {
 
     switch (transition.oldLayout) {
         case VulkanLayout::UNDEFINED:
-            srcAccessMask = VK_ACCESS_MEMORY_READ_BIT;
-            srcStage = VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT;
+            srcAccessMask = 0;
+            srcStage = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
             break;
         case VulkanLayout::COLOR_ATTACHMENT:
             srcAccessMask =
@@ -59,6 +59,10 @@ getVkTransition(const VulkanLayoutTransition& transition) {
         case VulkanLayout::STAGING:
             srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
             srcStage = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+            break;
+        case VulkanLayout::COMPUTE_IMAGE:
+            srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+            srcStage = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
             break;
         case VulkanLayout::FRAG_READ:
             srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
@@ -89,8 +93,8 @@ getVkTransition(const VulkanLayoutTransition& transition) {
             srcStage = VK_PIPELINE_STAGE_TRANSFER_BIT;
             break;
         case VulkanLayout::PRESENT:
-            srcAccessMask = VK_ACCESS_NONE;
-            srcStage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+            srcAccessMask = 0;
+            srcStage = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
             break;
     }
 
@@ -103,6 +107,10 @@ getVkTransition(const VulkanLayoutTransition& transition) {
         case VulkanLayout::STAGING:
             dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
             dstStage = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+            break;
+        case VulkanLayout::COMPUTE_IMAGE:
+            dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+            dstStage = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
             break;
         case VulkanLayout::FRAG_READ:
             dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
@@ -133,7 +141,7 @@ getVkTransition(const VulkanLayoutTransition& transition) {
         case VulkanLayout::COLOR_ATTACHMENT_RESOLVE:
         case VulkanLayout::UNDEFINED:
             dstAccessMask = 0;
-            dstStage = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+            dstStage = VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT;
             break;
     }
 
@@ -528,6 +536,7 @@ utils::io::ostream& operator<<(utils::io::ostream& out,
         CASE(FRAG_READ)
         CASE(VERT_READ)
         CASE(STAGING)
+        CASE(COMPUTE_IMAGE)
         CASE(TRANSFER_SRC)
         CASE(TRANSFER_DST)
         CASE(DEPTH_STENCIL_ATTACHMENT)

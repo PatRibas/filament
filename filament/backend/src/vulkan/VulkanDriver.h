@@ -251,6 +251,9 @@ private:
     // setAcquiredImage is a DECL_DRIVER_API_SYNCHRONOUS_N which means we don't necessarily have the
     // data to process it at call time. So we store it and process it during updateStreams.
     std::vector<resource_ptr<VulkanStream>> mStreamsWithPendingAcquiredImage;
+
+    std::array<PushConstantVariant, MAX_PUSH_CONSTANT_COUNT> mComputePushConstants{};
+    utils::bitset32 mSetComputePushConstants;
 };
 
 } // namespace filament::backend

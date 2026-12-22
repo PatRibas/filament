@@ -48,6 +48,11 @@ public:
     VulkanCommandBuffer* loadFromCpu(VulkanCommands& commands, const void* cpuData,
             uint32_t byteOffset, uint32_t numBytes);
 
+    void syncAccess(VulkanBarrierCollector& collector, VkDeviceSize offset, VkDeviceSize size,
+            VkPipelineStageFlags dstStage, VkAccessFlags dstAccess, bool isRead, bool isWrite);
+
+    void syncReadback(VkCommandBuffer cmdbuffer, VkDeviceSize offset, VkDeviceSize size);
+
     VkBuffer getVkBuffer() const noexcept;
 
     // Records that `commands` reads from this buffer: the command buffer holds the backing
@@ -58,8 +63,6 @@ public:
             fvkutils::CommandBufferAgeCounter const& ageCounter);
 
 private:
-    VulkanBufferBinding getBinding() const noexcept;
-
     bool const mStagingBufferBypassEnabled;
     VmaAllocator mAllocator;
     VulkanStagePool& mStagePool;
@@ -67,6 +70,7 @@ private:
 
     fvkmemory::resource_ptr<VulkanBuffer> mBuffer;
 
+    VulkanAccessState mAccessState;
     BufferUsage const mUsage;
 };
 

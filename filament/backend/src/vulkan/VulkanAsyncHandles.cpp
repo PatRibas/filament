@@ -45,7 +45,7 @@ inline VkShaderStageFlags getVkStage(backend::ShaderStage stage) {
         case backend::ShaderStage::FRAGMENT:
             return VK_SHADER_STAGE_FRAGMENT_BIT;
         case backend::ShaderStage::COMPUTE:
-            PANIC_POSTCONDITION("Unsupported stage");
+            return VK_SHADER_STAGE_COMPUTE_BIT;
     }
 }
 
@@ -81,6 +81,21 @@ PushConstantDescription::PushConstantDescription(backend::Program const& program
     }
 }
 
+bool PushConstantDescription::canWrite(backend::ShaderStage stage, uint8_t index,
+        backend::PushConstantVariant const& value) const noexcept {
+    auto const& types = mDescriptions[(uint8_t) stage].types;
+    if (index >= types.size()) {
+        return false;
+    }
+    if (std::holds_alternative<bool>(value)) {
+        return types[index] == ConstantType::BOOL;
+    }
+    if (std::holds_alternative<float>(value)) {
+        return types[index] == ConstantType::FLOAT;
+    }
+    return types[index] == ConstantType::INT;
+}
+
 void PushConstantDescription::write(VkCommandBuffer cmdbuf, VkPipelineLayout layout,
         backend::ShaderStage stage, uint8_t index, backend::PushConstantVariant const& value) {
 
@@ -110,8 +125,22 @@ void PushConstantDescription::write(VkCommandBuffer cmdbuf, VkPipelineLayout lay
 VulkanProgram::VulkanProgram(VulkanContext const& context, VkDevice device,
         Program const& builder) noexcept
         : HwProgram(builder.getName()),
-          mInfo(new(std::nothrow) PipelineInfo(builder)),
           mDevice(device) {
+    static std::atomic<uint64_t> sNextProgramId{1};
+    mInfo = new(std::nothrow) PipelineInfo(builder,
+            sNextProgramId.fetch_add(1, std::memory_order_relaxed));
+
+    for (auto const& layoutBinding : builder.getDescriptorSetLayouts()) {
+        if (layoutBinding.set < MAX_DESCRIPTOR_SET_COUNT) {
+            mInfo->computeDescriptorSetMask.set(layoutBinding.set);
+        }
+    }
+    auto const& descBindings = builder.getDescriptorBindings();
+    for (size_t s = 0; s < descBindings.size(); ++s) {
+        if (!descBindings[s].empty()) {
+            mInfo->computeDescriptorSetMask.set(s);
+        }
+    }
 
     utils::io::sstream ss;
     ss << builder;
@@ -124,18 +153,33 @@ VulkanProgram::VulkanProgram(VulkanContext const& context, VkDevice device,
 
     static_assert(static_cast<ShaderStage>(0) == ShaderStage::VERTEX &&
             static_cast<ShaderStage>(1) == ShaderStage::FRAGMENT &&
-            MAX_SHADER_MODULES == 2);
+            static_cast<ShaderStage>(2) == ShaderStage::COMPUTE &&
+            MAX_SHADER_MODULES == Program::SHADER_TYPE_COUNT);
 
     for (size_t i = 0; i < MAX_SHADER_MODULES; i++) {
         Program::ShaderBlob const& blob = blobs[i];
+        if (blob.empty()) {
+            continue;
+        }
 
         uint32_t* data = (uint32_t*) blob.data();
         size_t dataSize = blob.size();
 
-        if (!specializationConstants.empty()) {
-            fvkutils::workaroundSpecConstant(blob, specializationConstants, shader);
+        math::uint3 const computeGroupSize = (static_cast<ShaderStage>(i) == ShaderStage::COMPUTE)
+                ? builder.getComputeGroupSize()
+                : math::uint3{ 0, 0, 0 };
+        bool const hasComputeGroupSize =
+                computeGroupSize.x > 0 && computeGroupSize.y > 0 && computeGroupSize.z > 0;
+        if (!specializationConstants.empty() || hasComputeGroupSize) {
+            fvkutils::workaroundSpecConstant(
+                    blob, specializationConstants, shader, computeGroupSize);
             data = (uint32_t*) shader.data();
             dataSize = shader.size() * 4;
+        }
+
+        if (static_cast<ShaderStage>(i) == ShaderStage::COMPUTE &&
+                mInfo->computeDescriptorSetMask.none()) {
+            fvkutils::scanDescriptorSetMask(data, dataSize / 4, mInfo->computeDescriptorSetMask);
         }
 
         VkShaderModule& module = modules[i];
@@ -157,6 +201,9 @@ VulkanProgram::VulkanProgram(VulkanContext const& context, VkDevice device,
                     break;
                 case ShaderStage::FRAGMENT:
                     name += "_fs";
+                    break;
+                case ShaderStage::COMPUTE:
+                    name += "_cs";
                     break;
                 default:
                     PANIC_POSTCONDITION("Unexpected stage");

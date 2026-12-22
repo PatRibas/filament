@@ -312,17 +312,32 @@ void VulkanDescriptorSetCache::bind(uint8_t setIndex,
     mStashedSets[setIndex] = set;
 }
 
+VulkanDescriptorSet* VulkanDescriptorSetCache::getBoundSet(
+        VulkanCommandBuffer const& commands, VkPipelineBindPoint const bindPoint,
+        size_t const index) const noexcept {
+    if (mStashedSets[index]) {
+        return mStashedSets[index].get();
+    }
+    size_t const bpIndex = (bindPoint == VK_PIPELINE_BIND_POINT_COMPUTE) ? 1 : 0;
+    auto const& last = mLastBoundInfo[bpIndex];
+    return (last.age == commands.age()) ? last.boundSets[index].get() : nullptr;
+}
+
 void VulkanDescriptorSetCache::unbind(uint8_t setIndex) {
     assert_invariant(setIndex < UNIQUE_DESCRIPTOR_SET_COUNT);
     mStashedSets[setIndex] = {};
-    mLastBoundInfo.boundSets[setIndex] = {};
-    mLastBoundInfo.boundVkSets[setIndex] = VK_NULL_HANDLE;
-    mLastBoundInfo.boundWithLayout.unset(setIndex);
+    for (auto& bound : mLastBoundInfo) {
+        bound.boundSets[setIndex] = {};
+        bound.boundVkSets[setIndex] = VK_NULL_HANDLE;
+        bound.boundWithLayout.unset(setIndex);
+    }
 }
 
 void VulkanDescriptorSetCache::commit(VulkanCommandBuffer* commands,
-        VkPipelineLayout pipelineLayout, fvkutils::DescriptorSetMask const& setMask) {
-    auto& last = mLastBoundInfo;
+        VkPipelineLayout pipelineLayout, fvkutils::DescriptorSetMask const& setMask,
+        VkPipelineBindPoint const bindPoint) {
+    size_t const bpIndex = (bindPoint == VK_PIPELINE_BIND_POINT_COMPUTE) ? 1 : 0;
+    auto& last = mLastBoundInfo[bpIndex];
 
     // Bindings do not carry over to another command buffer. Rather than relying on every caller
     // that switches command buffers (a flush, or the switch between the regular and the protected
@@ -393,7 +408,7 @@ void VulkanDescriptorSetCache::commit(VulkanCommandBuffer* commands,
             fvkmemory::resource_ptr<VulkanDescriptorSet> set = getSet(index);
             VkDescriptorSet const vkset = set->getVkSet();
             commands->acquire(set);
-            vkCmdBindDescriptorSets(cmdbuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout,
+            vkCmdBindDescriptorSets(cmdbuffer, bindPoint, pipelineLayout,
                     index, 1, &vkset, set->uniqueDynamicUboCount, set->getOffsets()->data());
             set->referencedBy(*commands, mAgeCounter);
             last.boundSets[index] = set;
@@ -426,12 +441,10 @@ void VulkanDescriptorSetCache::updateBuffer(fvkmemory::resource_ptr<VulkanDescri
     if (UTILS_VERY_UNLIKELY(!bufferObject)) {
         return;
     }
-    auto const& bitmask = set->getLayout()->bitmask;
-    size_t const vbit = binding + fvkutils::getVertexStageShift<fvkutils::UniformBufferBitmask>();
-    size_t const fbit = binding + fvkutils::getFragmentStageShift<fvkutils::UniformBufferBitmask>();
-    bool const isDynamic = set->dynamicUboMask.test(vbit) || set->dynamicUboMask.test(fbit);
-    bool const isStatic = bitmask.ubo.test(vbit) || bitmask.ubo.test(fbit);
-    bool const isStorage = set->storageBufferMask.test(vbit) || set->storageBufferMask.test(fbit);
+    auto const& masks = set->getLayout()->masks;
+    bool const isDynamic = masks.dynamicUbo.test(binding);
+    bool const isStatic = masks.ubo.test(binding);
+    bool const isStorage = masks.storageBuffer.test(binding);
     if (UTILS_VERY_UNLIKELY(!isDynamic && !isStatic && !isStorage)) {
         return;
     }
@@ -453,16 +466,13 @@ void VulkanDescriptorSetCache::updateBuffer(fvkmemory::resource_ptr<VulkanDescri
         .pBufferInfo = &info,
     };
     vkUpdateDescriptorSets(mDevice, 1, &descriptorWrite, 0, nullptr);
-    set->acquire(bufferObject);
+    set->acquireBuffer(binding, bufferObject, offset, size);
 }
 
 void VulkanDescriptorSetCache::updateSampler(fvkmemory::resource_ptr<VulkanDescriptorSet> set,
         uint8_t binding, fvkmemory::resource_ptr<VulkanTexture> texture,
         VkSampler sampler) noexcept {
-    auto const& samplerMask = set->getLayout()->bitmask.sampler;
-    size_t const vbit = binding + fvkutils::getVertexStageShift<fvkutils::SamplerBitmask>();
-    size_t const fbit = binding + fvkutils::getFragmentStageShift<fvkutils::SamplerBitmask>();
-    if (UTILS_VERY_UNLIKELY(!samplerMask.test(vbit) && !samplerMask.test(fbit))) {
+    if (UTILS_VERY_UNLIKELY(!set->getLayout()->masks.sampler.test(binding))) {
         return;
     }
 
@@ -483,15 +493,13 @@ void VulkanDescriptorSetCache::updateSampler(fvkmemory::resource_ptr<VulkanDescr
         .pImageInfo = &info,
     };
     vkUpdateDescriptorSets(mDevice, 1, &descriptorWrite, 0, nullptr);
-    set->acquire(texture);
+    set->acquireTexture(binding, texture);
 }
 
 void VulkanDescriptorSetCache::updateStorageImage(
         fvkmemory::resource_ptr<VulkanDescriptorSet> set, uint8_t const binding,
         fvkmemory::resource_ptr<VulkanTexture> texture) noexcept {
-    size_t const vbit = binding + fvkutils::getVertexStageShift<fvkutils::SamplerBitmask>();
-    size_t const fbit = binding + fvkutils::getFragmentStageShift<fvkutils::SamplerBitmask>();
-    if (UTILS_VERY_UNLIKELY(!set->storageImageMask.test(vbit) && !set->storageImageMask.test(fbit))) {
+    if (UTILS_VERY_UNLIKELY(!set->getLayout()->masks.storageImage.test(binding))) {
         return;
     }
     VkDescriptorImageInfo const info = {
@@ -507,7 +515,7 @@ void VulkanDescriptorSetCache::updateStorageImage(
         .pImageInfo = &info,
     };
     vkUpdateDescriptorSets(mDevice, 1, &descriptorWrite, 0, nullptr);
-    set->acquire(texture);
+    set->acquireTexture(binding, texture);
 }
 
 void VulkanDescriptorSetCache::updateInputAttachment(
@@ -568,7 +576,10 @@ void VulkanDescriptorSetCache::manualRecycle(VulkanDescriptorSetLayout::Count co
     }
 }
 
-void VulkanDescriptorSetCache::gc() { mStashedSets = {}; }
+void VulkanDescriptorSetCache::gc() {
+    mStashedSets = {};
+    mLastBoundInfo = {};
+}
 
 void VulkanDescriptorSetCache::copySet(VkDescriptorSet srcSet, VkDescriptorSet dstSet,
         fvkutils::SamplerBitmask bindings) const {

@@ -81,10 +81,10 @@ inline void fromStageFlags(backend::ShaderStageFlags stage, descriptor_binding_t
     if (UTILS_UNLIKELY(binding >= fvkutils::getFragmentStageShift<Bitmask>())) {
         return;
     }
-    if ((bool) (stage & ShaderStageFlags::VERTEX)) {
+    if (any(stage & (ShaderStageFlags::VERTEX | ShaderStageFlags::COMPUTE))) {
         mask.set(binding + fvkutils::getVertexStageShift<Bitmask>());
     }
-    if ((bool) (stage & ShaderStageFlags::FRAGMENT)) {
+    if (any(stage & ShaderStageFlags::FRAGMENT)) {
         mask.set(binding + fvkutils::getFragmentStageShift<Bitmask>());
     }
 }
@@ -93,6 +93,14 @@ using BitmaskGroup = VulkanDescriptorSetLayout::Bitmask;
 BitmaskGroup fromBackendLayout(DescriptorSetLayout const& layout) {
     BitmaskGroup mask;
     for (auto const& descriptor: layout.descriptors) {
+        if (descriptor.binding < VulkanDescriptorSetLayout::MAX_BINDINGS) {
+            if (any(descriptor.stageFlags & ShaderStageFlags::VERTEX)) {
+                mask.vertexStage.set(descriptor.binding);
+            }
+            if (any(descriptor.stageFlags & ShaderStageFlags::COMPUTE)) {
+                mask.computeStage.set(descriptor.binding);
+            }
+        }
         switch (descriptor.type) {
             case DescriptorType::UNIFORM_BUFFER: {
                 if ((descriptor.flags & DescriptorFlags::DYNAMIC_OFFSET) != DescriptorFlags::NONE) {
@@ -192,9 +200,76 @@ VulkanAttachment createSwapchainAttachment(const fvkmemory::resource_ptr<VulkanT
 
 } // anonymous namespace
 
+VulkanDescriptorSetLayout::StageAndAccessMasks
+VulkanDescriptorSetLayout::StageAndAccessMasks::fromLayoutDescription(
+        DescriptorSetLayout const& layout) {
+    StageAndAccessMasks m;
+    for (auto const& descriptor : layout.descriptors) {
+        if (UTILS_UNLIKELY(descriptor.binding >= MAX_BINDINGS)) {
+            continue;
+        }
+        size_t const b = descriptor.binding;
+        if (any(descriptor.stageFlags & ShaderStageFlags::VERTEX)) {
+            m.vertex.set(b);
+        }
+        if (any(descriptor.stageFlags & ShaderStageFlags::FRAGMENT)) {
+            m.fragment.set(b);
+        }
+        if (any(descriptor.stageFlags & ShaderStageFlags::COMPUTE)) {
+            m.compute.set(b);
+        }
+        switch (descriptor.type) {
+            case DescriptorType::UNIFORM_BUFFER:
+                m.read.set(b);
+                if (any(descriptor.flags & DescriptorFlags::DYNAMIC_OFFSET)) {
+                    m.dynamicUbo.set(b);
+                } else {
+                    m.ubo.set(b);
+                }
+                break;
+            case DescriptorType::SHADER_STORAGE_BUFFER:
+                m.storageBuffer.set(b);
+                if (!any(descriptor.flags & DescriptorFlags::WRITE_ONLY)) {
+                    m.read.set(b);
+                }
+                if (!any(descriptor.flags & DescriptorFlags::READ_ONLY)) {
+                    m.write.set(b);
+                }
+                break;
+            case DescriptorType::STORAGE_IMAGE_2D_FLOAT:
+            case DescriptorType::STORAGE_IMAGE_2D_INT:
+            case DescriptorType::STORAGE_IMAGE_2D_UINT:
+            case DescriptorType::STORAGE_IMAGE_2D_ARRAY_FLOAT:
+            case DescriptorType::STORAGE_IMAGE_2D_ARRAY_INT:
+            case DescriptorType::STORAGE_IMAGE_2D_ARRAY_UINT:
+            case DescriptorType::STORAGE_IMAGE_3D_FLOAT:
+            case DescriptorType::STORAGE_IMAGE_3D_INT:
+            case DescriptorType::STORAGE_IMAGE_3D_UINT:
+                m.storageImage.set(b);
+                if (!any(descriptor.flags & DescriptorFlags::WRITE_ONLY)) {
+                    m.read.set(b);
+                }
+                if (!any(descriptor.flags & DescriptorFlags::READ_ONLY)) {
+                    m.write.set(b);
+                }
+                break;
+            case DescriptorType::INPUT_ATTACHMENT:
+                m.inputAttachment.set(b);
+                m.read.set(b);
+                break;
+            default:
+                m.sampler.set(b);
+                m.read.set(b);
+                break;
+        }
+    }
+    return m;
+}
+
 VulkanDescriptorSetLayout::VulkanDescriptorSetLayout(DescriptorSetLayout&& layout,
         VkDescriptorSetLayout vkLayout)
     : bitmask(fromBackendLayout(layout)),
+      masks(StageAndAccessMasks::fromLayoutDescription(layout)),
       count(Count::fromLayoutBitmask(bitmask)),
       mVkLayout(vkLayout) {}
 
@@ -216,9 +291,6 @@ VulkanDescriptorSet::~VulkanDescriptorSet() {
 VulkanDescriptorSet::VulkanDescriptorSet(fvkmemory::resource_ptr<VulkanDescriptorSetLayout> layout,
         OnRecycle&& onRecycleFn, VkDescriptorSet vkSet)
     : boundLayout(layout->getVkLayout()),
-      dynamicUboMask(layout->bitmask.dynamicUbo),
-      storageBufferMask(layout->bitmask.storageBuffer),
-      storageImageMask(layout->bitmask.storageImage),
       uniqueDynamicUboCount(layout->count.dynamicUbo),
       mLayout(layout),
       mCurrentSetIndex(0) {
@@ -226,23 +298,175 @@ VulkanDescriptorSet::VulkanDescriptorSet(fvkmemory::resource_ptr<VulkanDescripto
     mSets.push_back({ vkSet, std::move(onRecycleFn) });
 }
 
+void VulkanDescriptorSet::acquireBuffer(uint8_t const binding,
+        fvkmemory::resource_ptr<VulkanBufferObject> bo, VkDeviceSize const offset,
+        VkDeviceSize const size) {
+    assert_invariant(binding < VulkanDescriptorSetLayout::MAX_BINDINGS);
+    if (binding >= mBuffers.size()) {
+        mBuffers.resize(binding + 1);
+    }
+    if (mBuffers[binding].buffer && isBound()) {
+        mRetiredResources.push_back(mBuffers[binding].buffer);
+    }
+    mBuffers[binding] = {
+        .buffer = std::move(bo),
+        .offset = offset,
+        .size = size,
+    };
+    mBufferMask.set(binding);
+}
+
+void VulkanDescriptorSet::acquireTexture(
+        uint8_t const binding, fvkmemory::resource_ptr<VulkanTexture> tex) {
+    assert_invariant(binding < VulkanDescriptorSetLayout::MAX_BINDINGS);
+    if (binding >= mTextures.size()) {
+        mTextures.resize(binding + 1);
+    }
+    if (mTextures[binding] && isBound()) {
+        mRetiredResources.push_back(mTextures[binding]);
+    }
+    mTextures[binding] = std::move(tex);
+}
+
 void VulkanDescriptorSet::referencedBy(VulkanCommandBuffer& commands,
         fvkutils::CommandBufferAgeCounter const& ageCounter) {
-    // This will store an age associated with this command buffer into the VulkanBuffer, which
-    // will allow us to determine whether a barrier is necessary or not.
-    mUboMask.forEachSetBit([this, &commands, &ageCounter](size_t index) {
-        // delibrately not ref-counted to save some cycles.
-        auto* bo = static_cast<VulkanBufferObject*>(mResources[index].get());
-        bo->referencedBy(commands, ageCounter);
+    mBufferMask.forEachSetBit([this, &commands, &ageCounter](size_t binding) {
+        if (binding < mBuffers.size() && mBuffers[binding].buffer) {
+            mBuffers[binding].buffer->referencedBy(commands, ageCounter);
+        }
     });
     // The VkDescriptorSet cannot be recycled until this command buffer has completed.
     ageCounter.markInFlight(mSets[mCurrentSetIndex].ages, commands.age());
 }
 
+void VulkanDescriptorSet::syncBarriers(VulkanBarrierCollector& collector,
+        VkPipelineBindPoint const bindPoint,
+        VulkanRenderTarget const* const activeRenderTarget) const {
+    auto const& masks = mLayout->masks;
+    bool const isCompute = (bindPoint == VK_PIPELINE_BIND_POINT_COMPUTE);
+    utils::bitset64 const activeBindings =
+            isCompute ? masks.compute : (masks.vertex | masks.fragment);
+    if (activeBindings.none()) {
+        return;
+    }
+
+    auto const getDstStage = [&masks, isCompute](size_t const binding) -> VkPipelineStageFlags {
+        if (isCompute) {
+            return VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+        }
+        VkPipelineStageFlags stage = 0;
+        if (masks.vertex.test(binding)) {
+            stage |= VK_PIPELINE_STAGE_VERTEX_SHADER_BIT;
+        }
+        if (masks.fragment.test(binding)) {
+            stage |= VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+        }
+        return stage;
+    };
+
+    size_t dynamicIdx = 0;
+    masks.dynamicUbo.forEachSetBit([&](size_t const binding) {
+        uint32_t const dynOffset = (!mOffsets.empty() && dynamicIdx < uniqueDynamicUboCount)
+                ? mOffsets[uint32_t(dynamicIdx)] : 0u;
+        dynamicIdx++;
+        if (!activeBindings.test(binding) || binding >= mBuffers.size()) {
+            return;
+        }
+        auto const& entry = mBuffers[binding];
+        VulkanBufferObject* const bo = entry.buffer.get();
+        if (!bo) {
+            return;
+        }
+        VkDeviceSize const effOffset = entry.offset + dynOffset;
+        VkDeviceSize const effSize = entry.size ? entry.size
+                : (effOffset < bo->byteCount ? bo->byteCount - effOffset : 0);
+        if (effSize > 0) {
+            bo->syncAccess(collector, effOffset, effSize, getDstStage(binding),
+                    VK_ACCESS_UNIFORM_READ_BIT, /*isRead=*/true, /*isWrite=*/false);
+        }
+    });
+
+    (masks.ubo & activeBindings).forEachSetBit([&](size_t const binding) {
+        if (binding >= mBuffers.size()) {
+            return;
+        }
+        auto const& entry = mBuffers[binding];
+        VulkanBufferObject* const bo = entry.buffer.get();
+        if (!bo) {
+            return;
+        }
+        VkDeviceSize const effSize = entry.size ? entry.size
+                : (entry.offset < bo->byteCount ? bo->byteCount - entry.offset : 0);
+        if (effSize > 0) {
+            bo->syncAccess(collector, entry.offset, effSize, getDstStage(binding),
+                    VK_ACCESS_UNIFORM_READ_BIT, /*isRead=*/true, /*isWrite=*/false);
+        }
+    });
+
+    (masks.storageBuffer & activeBindings).forEachSetBit([&](size_t const binding) {
+        if (binding >= mBuffers.size()) {
+            return;
+        }
+        auto const& entry = mBuffers[binding];
+        VulkanBufferObject* const bo = entry.buffer.get();
+        if (!bo) {
+            return;
+        }
+        bool const isRead = masks.read.test(binding);
+        bool const isWrite = masks.write.test(binding);
+        VkAccessFlags const access = (isRead ? VK_ACCESS_SHADER_READ_BIT : 0u) |
+                (isWrite ? VK_ACCESS_SHADER_WRITE_BIT : 0u);
+        VkDeviceSize const effSize = entry.size ? entry.size
+                : (entry.offset < bo->byteCount ? bo->byteCount - entry.offset : 0);
+        if (effSize > 0) {
+            bo->syncAccess(collector, entry.offset, effSize, getDstStage(binding),
+                    access, isRead, isWrite);
+        }
+    });
+
+    (masks.sampler & activeBindings).forEachSetBit([&](size_t const binding) {
+        if (binding >= mTextures.size() || !mTextures[binding]) {
+            return;
+        }
+        VulkanTexture* const texture = mTextures[binding].get();
+        VkImageSubresourceRange const& range = texture->getPrimaryViewRange();
+        if (activeRenderTarget && activeRenderTarget->overlapsAttachment(texture, range)) {
+            return;
+        }
+        VulkanLayout targetLayout = texture->getSamplerLayout();
+        if (!isCompute && targetLayout == VulkanLayout::FRAG_READ &&
+                masks.vertex.test(binding) && !masks.fragment.test(binding)) {
+            targetLayout = VulkanLayout::VERT_READ;
+        }
+        texture->syncAccess(collector, range, targetLayout, getDstStage(binding),
+                VK_ACCESS_SHADER_READ_BIT, /*isRead=*/true, /*isWrite=*/false);
+    });
+
+    (masks.storageImage & activeBindings).forEachSetBit([&](size_t const binding) {
+        if (binding >= mTextures.size() || !mTextures[binding]) {
+            return;
+        }
+        VulkanTexture* const texture = mTextures[binding].get();
+        VkImageSubresourceRange range = texture->getPrimaryViewRange();
+        range.levelCount = 1;
+        if (activeRenderTarget && activeRenderTarget->overlapsAttachment(texture, range)) {
+            return;
+        }
+        bool const isRead = masks.read.test(binding);
+        bool const isWrite = masks.write.test(binding);
+        VkAccessFlags const access = (isRead ? VK_ACCESS_SHADER_READ_BIT : 0u) |
+                (isWrite ? VK_ACCESS_SHADER_WRITE_BIT : 0u);
+        VulkanLayout const targetLayout =
+                isCompute ? VulkanLayout::COMPUTE_IMAGE : VulkanLayout::STAGING;
+        texture->syncAccess(collector, range, targetLayout, getDstStage(binding),
+                access, isRead, isWrite);
+    });
+}
 
 void VulkanDescriptorSet::recycleRetiredSets(
         fvkutils::CommandBufferAgeCounter const& ageCounter) {
     size_t empty = 0;
+    bool anyInFlight = false;
     for (auto& setBundle: mSets) {
         assert_invariant(setBundle.onRecycleFn);
         if (setBundle.vkSet == VK_NULL_HANDLE) {
@@ -258,7 +482,12 @@ void VulkanDescriptorSet::recycleRetiredSets(
             setBundle.vkSet = VK_NULL_HANDLE;
             setBundle.ages = {};
             empty++;
+        } else {
+            anyInFlight = true;
         }
+    }
+    if (!anyInFlight) {
+        mRetiredResources.clear();
     }
 
     if (empty > DESCRIPTOR_SET_GC_LIMIT) {
@@ -480,62 +709,144 @@ uint8_t VulkanRenderTarget::getColorTargetCount(const VulkanRenderPassContext& p
     return count;
 }
 
-void VulkanRenderTarget::emitBarriersBeginRenderPass(VulkanCommandBuffer& commands) {
+void VulkanRenderTarget::emitBarriersBeginRenderPass(VulkanCommandBuffer& commands,
+        TargetBufferFlags const discardStart, TargetBufferFlags const clear,
+        uint8_t const readOnlyDepthStencil) {
     auto& attachments = mInfo->attachments;
-    auto samples = mInfo->baseRpKey.samples;
-    auto barrier = [&commands](VulkanAttachment& attachment, VulkanLayout const layout) {
+    auto const samples = mInfo->baseRpKey.samples;
+    auto& collector = commands.prePassBarriers();
+
+    uint8_t compactColorIdx = 0;
+    mInfo->colors.forEachSetBit([&](size_t const mrtIdx) {
+        auto& attachment = attachments[compactColorIdx];
         auto tex = attachment.texture;
-        auto const& range = attachment.getSubresourceRange();
-        if (tex->getLayout(range.baseMipLevel, range.baseArrayLayer) != layout &&
-                !tex->transitionLayout(&commands, range, layout)) {
-            // If the layout transition did not emit a barrier, we do it manually here.
-            tex->samplerToAttachmentBarrier(&commands, range);
+        TargetBufferFlags const flag = getTargetBufferFlagsAt(mrtIdx);
+        bool const isResolveTarget = (samples > 1 && tex->samples == 1);
+        bool const isLoad = !isResolveTarget && !any((discardStart | clear) & flag);
+        VkAccessFlags const access = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                (isLoad ? VK_ACCESS_COLOR_ATTACHMENT_READ_BIT : 0u);
+        if (samples == 1 || tex->samples == 1) {
+            tex->syncAccess(collector, attachment.getSubresourceRange(),
+                    VulkanLayout::COLOR_ATTACHMENT,
+                    VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, access,
+                    /*isRead=*/isLoad, /*isWrite=*/true);
         }
+        compactColorIdx++;
+    });
+
+    if (mInfo->msaaIndex != Auxiliary::UNDEFINED_INDEX) {
+        uint8_t msaaOffset = 0;
+        mInfo->colors.forEachSetBit([&](size_t const mrtIdx) {
+            auto& attachment = attachments[mInfo->msaaIndex + msaaOffset];
+            TargetBufferFlags const flag = getTargetBufferFlagsAt(mrtIdx);
+            bool const isLoad = !any((discardStart | clear) & flag);
+            VkAccessFlags const access = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                    (isLoad ? VK_ACCESS_COLOR_ATTACHMENT_READ_BIT : 0u);
+            attachment.texture->syncAccess(collector, attachment.getSubresourceRange(),
+                    VulkanLayout::COLOR_ATTACHMENT,
+                    VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, access,
+                    /*isRead=*/isLoad, /*isWrite=*/true);
+            msaaOffset++;
+        });
+    }
+
+    auto const syncDepthAttachment = [&](VulkanAttachment& attachment) {
+        bool const hasDepth = fvkutils::isVkDepthFormat(attachment.getFormat());
+        bool const hasStencil = fvkutils::isVkStencilFormat(attachment.getFormat());
+        bool const depthReadOnly = !hasDepth ||
+                (readOnlyDepthStencil & RenderPassParams::READONLY_DEPTH);
+        bool const stencilReadOnly = !hasStencil ||
+                (readOnlyDepthStencil & RenderPassParams::READONLY_STENCIL);
+        bool const isWrite = !(depthReadOnly && stencilReadOnly);
+        bool const depthLoad = hasDepth &&
+                !any((discardStart | clear) & TargetBufferFlags::DEPTH);
+        bool const stencilLoad = hasStencil &&
+                !any((discardStart | clear) & TargetBufferFlags::STENCIL);
+        bool const isRead = depthLoad || stencilLoad || !isWrite;
+        VkAccessFlags const access =
+                (isRead ? VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT : 0u) |
+                (isWrite ? VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT : 0u);
+        attachment.texture->syncAccess(collector, attachment.getSubresourceRange(),
+                VulkanLayout::DEPTH_STENCIL_ATTACHMENT,
+                VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                        VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+                access, isRead, isWrite);
     };
 
+    if (mInfo->depthStencilIndex != Auxiliary::UNDEFINED_INDEX &&
+            mInfo->msaaDepthStencilIndex == Auxiliary::UNDEFINED_INDEX) {
+        syncDepthAttachment(attachments[mInfo->depthStencilIndex]);
+    }
+    if (mInfo->msaaDepthStencilIndex != Auxiliary::UNDEFINED_INDEX) {
+        syncDepthAttachment(attachments[mInfo->msaaDepthStencilIndex]);
+    }
+}
+
+void VulkanRenderTarget::recordEndRenderPassState(RenderPassParams const& params) {
+    auto& attachments = mInfo->attachments;
+    auto const samples = mInfo->baseRpKey.samples;
     for (uint8_t i = 0, count = uint8_t(mInfo->colors.count()); i < count; ++i) {
         auto& attachment = attachments[i];
-        auto tex = attachment.texture;
-        if (samples == 1 || tex->samples == 1) {
-            barrier(attachment, VulkanLayout::COLOR_ATTACHMENT);
+        if (samples == 1 || attachment.texture->samples == 1) {
+            attachment.texture->recordAttachmentAccess(attachment.getSubresourceRange(),
+                    VulkanLayout::COLOR_ATTACHMENT,
+                    VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                    VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, /*isWrite=*/true);
         }
     }
     if (mInfo->msaaIndex != Auxiliary::UNDEFINED_INDEX) {
         for (size_t i = mInfo->msaaIndex, count = mInfo->msaaIndex + mInfo->colors.count();
                 i < count; ++i) {
-            barrier(attachments[i], VulkanLayout::COLOR_ATTACHMENT);
+            attachments[i].texture->recordAttachmentAccess(
+                    attachments[i].getSubresourceRange(),
+                    VulkanLayout::COLOR_ATTACHMENT,
+                    VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                    VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, /*isWrite=*/true);
         }
     }
-    if (mInfo->depthStencilIndex != Auxiliary::UNDEFINED_INDEX) {
-        barrier(attachments[mInfo->depthStencilIndex], VulkanLayout::DEPTH_STENCIL_ATTACHMENT);
+    auto const recordDepth = [&](VulkanAttachment& attachment) {
+        bool const hasDepth = fvkutils::isVkDepthFormat(attachment.getFormat());
+        bool const hasStencil = fvkutils::isVkStencilFormat(attachment.getFormat());
+        bool const depthReadOnly = !hasDepth ||
+                (params.readOnlyDepthStencil & RenderPassParams::READONLY_DEPTH);
+        bool const stencilReadOnly = !hasStencil ||
+                (params.readOnlyDepthStencil & RenderPassParams::READONLY_STENCIL);
+        bool const isWrite = !(depthReadOnly && stencilReadOnly);
+        attachment.texture->recordAttachmentAccess(attachment.getSubresourceRange(),
+                VulkanLayout::DEPTH_STENCIL_ATTACHMENT,
+                VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                        VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+                isWrite ? VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
+                        : VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT,
+                isWrite);
+    };
+    if (mInfo->depthStencilIndex != Auxiliary::UNDEFINED_INDEX &&
+            mInfo->msaaDepthStencilIndex == Auxiliary::UNDEFINED_INDEX) {
+        recordDepth(attachments[mInfo->depthStencilIndex]);
     }
     if (mInfo->msaaDepthStencilIndex != Auxiliary::UNDEFINED_INDEX) {
-        barrier(attachments[mInfo->msaaDepthStencilIndex], VulkanLayout::DEPTH_STENCIL_ATTACHMENT);
+        recordDepth(attachments[mInfo->msaaDepthStencilIndex]);
     }
 }
 
-void VulkanRenderTarget::emitBarriersEndRenderPass(VulkanCommandBuffer& commands) {
-    if (isSwapChain()) {
-        return;
-    }
-
-    for (auto& attachment: mInfo->attachments) {
-        auto const& range = attachment.getSubresourceRange();
-        bool const isDepth = attachment.isDepth();
-        auto texture = attachment.texture;
-        if (isDepth) {
-            texture->setLayout(range, VulkanLayout::DEPTH_STENCIL_ATTACHMENT);
-            if (!texture->transitionLayout(&commands, range, VulkanLayout::DEPTH_SAMPLER)) {
-                texture->attachmentToSamplerBarrier(&commands, range);
-            }
-        } else {
-            texture->setLayout(range, VulkanLayout::COLOR_ATTACHMENT);
-            if (texture->isSampleable() &&
-                    !texture->transitionLayout(&commands, range, VulkanLayout::FRAG_READ)) {
-                texture->attachmentToSamplerBarrier(&commands, range);
-            }
+bool VulkanRenderTarget::overlapsAttachment(VulkanTexture const* const texture,
+        VkImageSubresourceRange const& range) const noexcept {
+    VkImage const vkImage = texture->getVkImage();
+    uint32_t const rMipEnd = range.baseMipLevel + range.levelCount;
+    uint32_t const rLayerEnd = range.baseArrayLayer + range.layerCount;
+    for (auto const& att : mInfo->attachments) {
+        if (!att.texture || att.texture->getVkImage() != vkImage) {
+            continue;
+        }
+        auto const attRange = att.getSubresourceRange();
+        uint32_t const aMipEnd = attRange.baseMipLevel + attRange.levelCount;
+        uint32_t const aLayerEnd = attRange.baseArrayLayer + attRange.layerCount;
+        if (range.baseMipLevel < aMipEnd && attRange.baseMipLevel < rMipEnd &&
+                range.baseArrayLayer < aLayerEnd && attRange.baseArrayLayer < rLayerEnd) {
+            return true;
         }
     }
+    return false;
 }
 
 VulkanVertexBufferInfo::VulkanVertexBufferInfo(
@@ -608,6 +919,7 @@ void VulkanVertexBuffer::setBuffer(fvkmemory::resource_ptr<VulkanBufferObject> b
         }
     }
     mResources[index] = bufferObject;
+    mPopulatedSlots.set(index, bool(bufferObject));
 }
 
 void VulkanVertexBuffer::referencedBy(VulkanCommandBuffer& commands,
@@ -617,6 +929,17 @@ void VulkanVertexBuffer::referencedBy(VulkanCommandBuffer& commands,
             bo->referencedBy(commands, ageCounter);
         }
     }
+}
+
+void VulkanVertexBuffer::syncBarriers(VulkanCommandBuffer& commands) {
+    auto& collector = commands.prePassBarriers();
+    mPopulatedSlots.forEachSetBit([this, &collector](size_t const slot) {
+        if (VulkanBufferObject* const bo = mResources[slot].get()) {
+            bo->syncAccess(collector, 0, bo->byteCount,
+                    VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT,
+                    /*isRead=*/true, /*isWrite=*/false);
+        }
+    });
 }
 
 VulkanBufferObject::VulkanBufferObject(VulkanContext const& context, VmaAllocator allocator,

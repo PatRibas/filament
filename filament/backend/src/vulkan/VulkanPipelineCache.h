@@ -134,6 +134,10 @@ public:
     // Creates a new pipeline if necessary and binds it using vkCmdBindPipeline.
     void bindPipeline(VulkanCommandBuffer* commands);
 
+    // Creates a new compute pipeline if necessary and binds it using vkCmdBindPipeline.
+    void bindComputePipeline(VulkanCommandBuffer* commands,
+            fvkmemory::resource_ptr<VulkanProgram> program, VkPipelineLayout layout);
+
     // Each of the following methods are fast and do not make Vulkan calls.
     void bindLayout(VkPipelineLayout layout) noexcept;
     void bindProgram(fvkmemory::resource_ptr<VulkanProgram> program) noexcept;
@@ -256,12 +260,31 @@ private:
         size_t binarySize = 0;
     };
 
+    struct ComputePipelineKey {
+        uint64_t programId;
+        VkShaderModule shader;
+        VkPipelineLayout layout;
+        bool operator==(ComputePipelineKey const&) const noexcept = default;
+    };
+
+    static_assert(std::is_trivially_copyable<ComputePipelineKey>::value &&
+            sizeof(ComputePipelineKey) ==
+                    sizeof(uint64_t) + sizeof(VkShaderModule) + sizeof(VkPipelineLayout),
+            "ComputePipelineKey must be a tightly packed POD for fast hashing.");
+
+    using ComputePipelineHashFn = utils::hash::MurmurHashFn<ComputePipelineKey>;
+
     using PipelineMap = tsl::robin_map<PipelineKey, PipelineCacheEntry,
             PipelineHashFn, PipelineEqual>;
 
+    using ComputePipelineMap = tsl::robin_map<ComputePipelineKey, PipelineCacheEntry,
+            ComputePipelineHashFn>;
+
     PipelineCacheEntry* getOrCreatePipeline() noexcept;
+    PipelineCacheEntry* getOrCreateComputePipeline(ComputePipelineKey const& key) noexcept;
 
     PipelineMap mPipelines;
+    ComputePipelineMap mComputePipelines;
 
     // Creates a pipeline, with all optional dynamic pipeline states disabled.
     // Note - because PipelineDynamicOptions is defined within VulkanPipelineCache,
@@ -274,6 +297,7 @@ private:
     // These helpers all return unstable pointers that should not be stored.
     VkPipeline createPipeline(const PipelineKey& key, VkRenderPass renderPass,
             const PipelineDynamicOptions& dynamicOptions, size_t* outBinarySize) noexcept;
+    VkPipeline createComputePipeline(ComputePipelineKey const& key) noexcept;
 
     uint16_t computeDirtyDynamicState() noexcept;
 
@@ -320,6 +344,7 @@ private:
 
     // Current bindings for the pipeline.
     PipelineKey mBoundPipeline = {};
+    VkPipeline mBoundComputePipeline = VK_NULL_HANDLE;
 
     // Dynamic state currently recorded in the active command buffer.
     PipelineKey mBoundDynamicState = {};

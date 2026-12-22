@@ -20,6 +20,7 @@
 #include "DriverBase.h"
 
 #include "vulkan/memory/Resource.h"
+#include "vulkan/utils/Definitions.h"
 #include "vulkan/utils/StaticVector.h"
 
 #include <backend/DriverEnums.h>
@@ -55,6 +56,8 @@ struct PushConstantDescription {
 
     VkPushConstantRange const* getVkRanges() const noexcept { return mRanges; }
     uint32_t getVkRangeCount() const noexcept { return mRangeCount; }
+    bool canWrite(backend::ShaderStage stage, uint8_t index,
+            backend::PushConstantVariant const& value) const noexcept;
     void write(VkCommandBuffer cmdbuf, VkPipelineLayout layout, backend::ShaderStage stage,
             uint8_t index, backend::PushConstantVariant const& value);
 
@@ -107,6 +110,19 @@ struct VulkanProgram : public HwProgram, fvkmemory::ThreadSafeResource {
 
     inline VkShaderModule getFragmentShader() const { return mInfo->shaders[1]; }
 
+    inline VkShaderModule getComputeShader() const { return mInfo->shaders[2]; }
+
+    inline uint64_t getProgramId() const noexcept { return mInfo->programId; }
+
+    inline fvkutils::DescriptorSetMask getComputeDescriptorSetMask() const noexcept {
+        return mInfo->computeDescriptorSetMask;
+    }
+
+    inline bool canWritePushConstant(backend::ShaderStage stage, uint8_t index,
+            backend::PushConstantVariant const& value) const noexcept {
+        return mInfo->pushConstantDescription.canWrite(stage, index, value);
+    }
+
     inline uint32_t getPushConstantRangeCount() const {
         return mInfo->pushConstantDescription.getVkRangeCount();
     }
@@ -139,16 +155,18 @@ struct VulkanProgram : public HwProgram, fvkmemory::ThreadSafeResource {
         }
     }
 
-    // TODO: handle compute shaders.
     // The expected order of shaders - from frontend to backend - is vertex, fragment, compute.
-    static constexpr uint8_t const MAX_SHADER_MODULES = 2;
+    static constexpr uint8_t const MAX_SHADER_MODULES = Program::SHADER_TYPE_COUNT;
 
 private:
     struct PipelineInfo {
-        explicit PipelineInfo(backend::Program const& program) noexcept
-            : pushConstantDescription(program)
+        PipelineInfo(backend::Program const& program, uint64_t id) noexcept
+            : programId(id),
+              pushConstantDescription(program)
             {}
 
+        uint64_t programId;
+        fvkutils::DescriptorSetMask computeDescriptorSetMask;
         VkShaderModule shaders[MAX_SHADER_MODULES] = { VK_NULL_HANDLE };
         PushConstantDescription pushConstantDescription;
     };

@@ -43,10 +43,46 @@
 #include <type_traits>
 #include <utility>
 #include <variant>
+#include <vector>
 
 namespace filament::backend {
 
 using namespace fvkmemory;
+
+struct VulkanAccessState {
+    VkPipelineStageFlags lastWriteStage = 0;
+    VkAccessFlags lastWriteAccess = 0;
+    VkPipelineStageFlags satisfiedStages = 0;
+    VkAccessFlags satisfiedAccess = 0;
+    VkPipelineStageFlags readStages = 0;
+};
+
+struct VulkanBarrierCollector {
+    VkPipelineStageFlags srcStageMask = 0;
+    VkPipelineStageFlags dstStageMask = 0;
+    std::vector<VkBufferMemoryBarrier> bufferBarriers;
+    std::vector<VkImageMemoryBarrier> imageBarriers;
+
+    void addExecutionDependency(VkPipelineStageFlags srcStage,
+            VkPipelineStageFlags dstStage) noexcept;
+    void addBufferBarrier(VkPipelineStageFlags srcStage, VkPipelineStageFlags dstStage,
+            VkBufferMemoryBarrier const& barrier);
+    void addImageBarrier(VkPipelineStageFlags srcStage, VkPipelineStageFlags dstStage,
+            VkImageMemoryBarrier const& barrier);
+
+    bool empty() const noexcept {
+        return (srcStageMask == 0 || dstStageMask == 0) &&
+                bufferBarriers.empty() && imageBarriers.empty();
+    }
+
+    void flush(VkCommandBuffer cmdbuffer) noexcept;
+    void clear() noexcept;
+};
+
+void syncVulkanBufferAccess(VulkanAccessState& state, VkBuffer buffer,
+        VkDeviceSize offset, VkDeviceSize size, VkDeviceSize wholeSize,
+        VkPipelineStageFlags dstStage, VkAccessFlags dstAccess,
+        bool isRead, bool isWrite, VulkanBarrierCollector& collector);
 
 class VulkanGroupMarkers {
 public:
@@ -93,7 +129,10 @@ struct VulkanCommandBuffer {
     void insertEvent(char const* marker) noexcept;
 
     void begin(uint64_t age) noexcept;
-
+    void beginRenderPassSlice() noexcept;
+    void endRenderPassSlice() noexcept;
+    bool inRenderPassSlice() const noexcept { return mInRenderPassSlice; }
+    VulkanBarrierCollector& prePassBarriers() noexcept { return mPrePassBarriers; }
     fvkmemory::resource_ptr<VulkanSemaphore> submit();
 
     inline void refreshStatus(VkDevice device) {
@@ -113,7 +152,7 @@ struct VulkanCommandBuffer {
     }
 
     VkCommandBuffer buffer() const {
-        return mBuffer;
+        return mCmdBuffers[mActiveSlice];
     }
 
     uint64_t age() const {
@@ -130,13 +169,19 @@ private:
 
     VulkanContext const& mContext;
     VulkanFencePool& mFencePool;
+    VkDevice mDevice;
+    VkCommandPool mPool;
     uint8_t mMarkerCount;
     bool const mIsProtected;
+    bool mInRenderPassSlice = false;
     VkQueue mQueue;
     VulkanSemaphoreManager* mSemaphoreManager;
     fvkutils::StaticVector<VkSemaphore, 2> mWaitSemaphores;
     fvkutils::StaticVector<VkPipelineStageFlags, 2> mWaitSemaphoreStages;
-    VkCommandBuffer mBuffer;
+    std::vector<VkCommandBuffer> mCmdBuffers;
+    uint32_t mActiveSlice = 0;
+    uint32_t mPrePassSlice = 0;
+    VulkanBarrierCollector mPrePassBarriers;
     fvkmemory::resource_ptr<VulkanSemaphore> mSubmission;
     std::shared_ptr<VulkanCmdFence> mFenceStatus;
     std::vector<HeldResource> mResources;

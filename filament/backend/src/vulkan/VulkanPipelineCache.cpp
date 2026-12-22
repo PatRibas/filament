@@ -403,6 +403,36 @@ void VulkanPipelineCache::bindPipeline(VulkanCommandBuffer* commands) {
     bindDynamicState(cmdbuffer, dirtyMask);
 }
 
+VulkanPipelineCache::PipelineCacheEntry* VulkanPipelineCache::getOrCreateComputePipeline(
+        ComputePipelineKey const& key) noexcept {
+    if (ComputePipelineMap::iterator iter = mComputePipelines.find(key);
+            iter != mComputePipelines.end()) {
+        iter.value().lastUsed = mCurrentTime;
+        return &iter.value();
+    }
+
+    PipelineCacheEntry const entry = {
+        .handle = createComputePipeline(key),
+        .lastUsed = mCurrentTime,
+    };
+    assert_invariant(entry.handle != VK_NULL_HANDLE && "Compute pipeline is VK_NULL_HANDLE");
+    return &mComputePipelines.emplace(key, entry).first.value();
+}
+
+void VulkanPipelineCache::bindComputePipeline(VulkanCommandBuffer* commands,
+        resource_ptr<VulkanProgram> program, VkPipelineLayout layout) {
+    ComputePipelineKey const key = {
+        .programId = program->getProgramId(),
+        .shader = program->getComputeShader(),
+        .layout = layout,
+    };
+    PipelineCacheEntry* const entry = getOrCreateComputePipeline(key);
+    if (mBoundComputePipeline != entry->handle) {
+        mBoundComputePipeline = entry->handle;
+        vkCmdBindPipeline(commands->buffer(), VK_PIPELINE_BIND_POINT_COMPUTE, entry->handle);
+    }
+}
+
 void VulkanPipelineCache::asyncPrewarmCache(
         resource_ptr<VulkanProgram> vprogram,
         VkPipelineLayout layout,
@@ -785,6 +815,34 @@ VkPipeline VulkanPipelineCache::createPipeline(const PipelineKey& key, VkRenderP
     return pipeline;
 }
 
+VkPipeline VulkanPipelineCache::createComputePipeline(ComputePipelineKey const& key) noexcept {
+    assert_invariant(key.shader && "Compute shader is not bound.");
+    assert_invariant(key.layout && "No pipeline layout specified");
+
+    VkComputePipelineCreateInfo const createInfo = {
+        .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+        .flags = mHasPipelineProtectedAccess
+                ? VkPipelineCreateFlags(VK_PIPELINE_CREATE_NO_PROTECTED_ACCESS_BIT_EXT)
+                : 0u,
+        .stage = {
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+            .stage = VK_SHADER_STAGE_COMPUTE_BIT,
+            .module = key.shader,
+            .pName = "main",
+        },
+        .layout = key.layout,
+    };
+
+    VkPipeline pipeline = VK_NULL_HANDLE;
+    VkResult const result = vkCreateComputePipelines(
+            mDevice, mPipelineCache, 1, &createInfo, VKALLOC, &pipeline);
+    if (UTILS_UNLIKELY(result != VK_SUCCESS)) {
+        FVK_LOGE << "vkCreateComputePipelines error " << result;
+        return VK_NULL_HANDLE;
+    }
+    return pipeline;
+}
+
 void VulkanPipelineCache::bindProgram(fvkmemory::resource_ptr<VulkanProgram> program) noexcept {
     mStaticPipelineKey.shaders[0] = program->getVertexShader();
     mStaticPipelineKey.shaders[1] = program->getFragmentShader();
@@ -903,6 +961,7 @@ void VulkanPipelineCache::resetBoundDynamicState() noexcept {
 
 void VulkanPipelineCache::resetBoundPipeline() {
     mBoundPipeline = {};
+    mBoundComputePipeline = VK_NULL_HANDLE;
     mBoundDynamicState = {};
     mForceDirtyDynamicState = true;
     mBoundVertexHash = 0;
@@ -913,6 +972,10 @@ void VulkanPipelineCache::terminate() noexcept {
         vkDestroyPipeline(mDevice, iter.second.handle, VKALLOC);
     }
     mPipelines.clear();
+    for (auto& iter : mComputePipelines) {
+        vkDestroyPipeline(mDevice, iter.second.handle, VKALLOC);
+    }
+    mComputePipelines.clear();
     resetBoundPipeline();
     unbindRenderPass();
 
@@ -982,16 +1045,29 @@ void VulkanPipelineCache::gc() noexcept {
     // buffer is undefined." Therefore, we need to clear all bindings at this time.
     resetBoundPipeline();
 
-    auto policy = mContext.getPipelineCacheEvictionPolicy();
+    auto const evictExpiredCompute = [this]() {
+        for (auto iter = mComputePipelines.begin(); iter != mComputePipelines.end();) {
+            if (iter.value().lastUsed + FVK_MAX_PIPELINE_AGE < mCurrentTime) {
+                vkDestroyPipeline(mDevice, iter->second.handle, VKALLOC);
+                iter = mComputePipelines.erase(iter);
+            } else {
+                ++iter;
+            }
+        }
+    };
+
+    auto const policy = mContext.getPipelineCacheEvictionPolicy();
 
     if (policy != PipelineCacheEvictionPolicy::TTL_ONLY) {
         // Capacity based eviction (SIZE or COUNT)
         if (policy == PipelineCacheEvictionPolicy::SIZE) {
             if (mTotalPipelineBinarySize <= FVK_MAX_PIPELINE_CACHE_SIZE) {
+                evictExpiredCompute();
                 return;
             }
         } else {
             if (mPipelines.size() <= FVK_MAX_PIPELINE_COUNT) {
+                evictExpiredCompute();
                 return;
             }
         }
@@ -1020,6 +1096,7 @@ void VulkanPipelineCache::gc() noexcept {
 
         // If all pipelines are still within the TTL window, do not evict anything.
         if (expiredCandidates.empty()) {
+            evictExpiredCompute();
             return;
         }
 
@@ -1086,7 +1163,6 @@ void VulkanPipelineCache::gc() noexcept {
                 mTotalPipelineBinarySize = (mTotalPipelineBinarySize >= evictedSize)
                         ? (mTotalPipelineBinarySize - evictedSize)
                         : 0;
-
                 vkDestroyPipeline(mDevice, iter->second.handle, VKALLOC);
                 iter = mPipelines.erase(iter);
             } else {
@@ -1095,6 +1171,7 @@ void VulkanPipelineCache::gc() noexcept {
         }
     }
 
+    evictExpiredCompute();
 }
 
 bool VulkanPipelineCache::PipelineEqual::operator()(const PipelineKey& k1,

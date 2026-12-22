@@ -504,6 +504,8 @@ void VulkanDriver::terminate() {
     mDefaultRenderTarget = {};
     mFallbackExternalTexture = {};
     mPipelineState = {};
+    mComputePushConstants = {};
+    mSetComputePushConstants.reset();
 
     mQueryManager.terminate();
 
@@ -716,11 +718,7 @@ void VulkanDriver::updateDescriptorSetBuffer(
     auto set = resource_ptr<VulkanDescriptorSet>::cast(&mResourceManager, dsh);
     auto buffer = resource_ptr<VulkanBufferObject>::cast(&mResourceManager, boh);
     if (buffer) {
-        size_t const vbit =
-                binding + fvkutils::getVertexStageShift<fvkutils::UniformBufferBitmask>();
-        size_t const fbit =
-                binding + fvkutils::getFragmentStageShift<fvkutils::UniformBufferBitmask>();
-        if (set->storageBufferMask.test(vbit) || set->storageBufferMask.test(fbit)) {
+        if (set->getLayout()->masks.storageBuffer.test(binding)) {
             auto const& limits = mContext.getPhysicalDeviceLimits();
             uint32_t const effectiveSize = size ? size : (buffer->byteCount - offset);
             FILAMENT_CHECK_PRECONDITION(limits.minStorageBufferOffsetAlignment == 0 ||
@@ -770,10 +768,7 @@ void VulkanDriver::updateDescriptorSetTexture(
         // with an external sampler.
         mAppState.hasBoundExternalImages = true;
     } else {
-        if (set->storageImageMask.test(
-                    binding + fvkutils::getVertexStageShift<fvkutils::SamplerBitmask>()) ||
-                set->storageImageMask.test(
-                        binding + fvkutils::getFragmentStageShift<fvkutils::SamplerBitmask>())) {
+        if (set->getLayout()->masks.storageImage.test(binding)) {
             mDescriptorSetCache.updateStorageImage(set, binding, texture);
             return;
         }
@@ -1022,12 +1017,6 @@ void VulkanDriver::createTextureCommon(Handle<HwTexture> th, SamplerType target,
             mPlatform->getPhysicalDevice(), mContext, mAllocator, &mResourceManager, &mCommands,
             target, levels, format, samples, w, h, depth, usage, mStagePool, mSmallImagePool);
 
-    // Do transition to default layout.
-    VulkanCommandBuffer& commandsBuf = mCommands.get();
-    auto const& primaryViewRange = texture->getPrimaryViewRange();
-    auto const defaultLayout = texture->getDefaultLayout();
-    texture->transitionLayout(&commandsBuf, primaryViewRange, defaultLayout);
-
     texture->asynchronous = asynchronous;
     texture.inc();
     mResourceManager.associateHandle(th.getId(), std::move(tag));
@@ -1238,7 +1227,8 @@ void VulkanDriver::createProgramR(Handle<HwProgram> ph, Program&& program, utils
     vprogram.inc();
     mResourceManager.associateHandle(ph.getId(), std::move(tag));
 
-    if (!mContext.shouldUsePipelineCachePrewarming()) {
+    if (!mContext.shouldUsePipelineCachePrewarming() ||
+            vprogram->getComputeShader() != VK_NULL_HANDLE) {
         return;
     }
 
@@ -2547,10 +2537,6 @@ void VulkanDriver::generateMipmaps(Handle<HwTexture> th) {
         srcw = dstw;
         srch = dsth;
     } while ((srcw > 1 || srch > 1) && ++level < t->levels - 1);
-
-    VulkanCommandBuffer* commandBuffer = &mCommands.get();
-    // Here we transition to the whole image to the most likely next layout.
-    t->transitionLayout(commandBuffer, t->getPrimaryViewRange(), t->getDefaultLayout());
 }
 
 void VulkanDriver::compilePrograms(CompilerPriorityQueue priority,
@@ -2597,6 +2583,8 @@ void VulkanDriver::beginRenderPass(Handle<HwRenderTarget> rth, const RenderPassP
     // might flush the current command buffer.
     VulkanCommandBuffer* commandBuffer =
             rt->isProtected() ? &mCommands.getProtected() : &mCommands.get();
+    commandBuffer->beginRenderPassSlice();
+    invalidateBoundState();
 
     // Note that retrieving the extent must come after the acquireNextSwapchainImage() above;
     // otherwise it might be 0.
@@ -2660,7 +2648,8 @@ void VulkanDriver::beginRenderPass(Handle<HwRenderTarget> rth, const RenderPassP
 
     mPipelineCache.bindRenderPass(renderPass, 0);
 
-    rt->emitBarriersBeginRenderPass(*commandBuffer);
+    rt->emitBarriersBeginRenderPass(
+            *commandBuffer, discardStart, clearVal, params.readOnlyDepthStencil);
 
     // Create the VkFramebuffer or fetch it from cache.
     VulkanFboCache::FboAttachments const& fboAttachments = rt->getFboAttachments();
@@ -2795,13 +2784,12 @@ void VulkanDriver::endRenderPass(int) {
 
     VkCommandBuffer cmdbuffer = mCurrentRenderPass.commandBuffer->buffer();
     vkCmdEndRenderPass(cmdbuffer);
+    mCurrentRenderPass.commandBuffer->endRenderPassSlice();
 
     auto rt = mCurrentRenderPass.renderTarget;
     assert_invariant(rt);
 
-    // Since we might soon be sampling from the render target that we just wrote to, we need a
-    // pipeline barrier between framebuffer writes and shader reads.
-    rt->emitBarriersEndRenderPass(*mCurrentRenderPass.commandBuffer);
+    rt->recordEndRenderPassState(mCurrentRenderPass.params);
 
     mCurrentRenderPass.renderTarget = {};
     mCurrentRenderPass.renderPass = {};
@@ -2902,6 +2890,12 @@ void VulkanDriver::commit(Handle<HwSwapChain> sch) {
 
 void VulkanDriver::setPushConstant(backend::ShaderStage stage, uint8_t index,
         backend::PushConstantVariant value) {
+    if (stage == ShaderStage::COMPUTE) {
+        assert_invariant(index < MAX_PUSH_CONSTANT_COUNT);
+        mComputePushConstants[index] = value;
+        mSetComputePushConstants.set(index);
+        return;
+    }
     if (skipDueToEmptyRenderPass()) {
         return;
     }
@@ -3265,9 +3259,11 @@ void VulkanDriver::bindRenderPrimitive(Handle<HwRenderPrimitive> rph) {
     // Both bindings are conditional: attribute-less primitives have 0 vertex buffers, and
     // non-indexed primitives have no IndexBuffer at all.
     if (bufferCount > 0) {
+        prim->vertexBuffer->syncBarriers(*commands);
         vkCmdBindVertexBuffers(cmdbuffer, 0, bufferCount, buffers, offsets);
     }
     if (prim->indexBuffer) {
+        prim->indexBuffer->syncRead(*commands);
         vkCmdBindIndexBuffer(cmdbuffer, prim->indexBuffer->getVkBuffer(), 0,
                 prim->indexBuffer->indexType);
     }
@@ -3342,8 +3338,16 @@ void VulkanDriver::prepareDraw() {
         mPipelineState.bindInDraw.first = false;
     }
     VulkanCommandBuffer* commands = mCurrentRenderPass.commandBuffer;
+    auto& prePassBarriers = commands->prePassBarriers();
+    VulkanRenderTarget const* const activeRt = mCurrentRenderPass.renderTarget.get();
+    mPipelineState.descriptorSetMask.forEachSetBit([&](size_t const i) {
+        if (VulkanDescriptorSet* const set = mDescriptorSetCache.getBoundSet(
+                    *commands, VK_PIPELINE_BIND_POINT_GRAPHICS, i)) {
+            set->syncBarriers(prePassBarriers, VK_PIPELINE_BIND_POINT_GRAPHICS, activeRt);
+        }
+    });
     mDescriptorSetCache.commit(commands, mPipelineState.pipelineLayout,
-            mPipelineState.descriptorSetMask);
+            mPipelineState.descriptorSetMask, VK_PIPELINE_BIND_POINT_GRAPHICS);
 }
 
 void VulkanDriver::draw2(uint32_t indexOffset, uint32_t indexCount, uint32_t instanceCount) {
@@ -3387,7 +3391,61 @@ void VulkanDriver::draw(PipelineState state, Handle<HwRenderPrimitive> rph,
 }
 
 void VulkanDriver::dispatchCompute(Handle<HwProgram> program, math::uint3 workGroupCount) {
-    // FIXME: implement me
+    FILAMENT_CHECK_PRECONDITION(!mCurrentRenderPass.commandBuffer)
+            << "dispatchCompute must be called outside of a render pass.";
+
+    auto vprogram = resource_ptr<VulkanProgram>::cast(&mResourceManager, program);
+    FILAMENT_CHECK_PRECONDITION(vprogram && vprogram->getComputeShader())
+            << "dispatchCompute requires a compute shader program.";
+
+    if (workGroupCount.x == 0 || workGroupCount.y == 0 || workGroupCount.z == 0) {
+        return;
+    }
+
+    auto const& maxCount = mContext.getPhysicalDeviceLimits().maxComputeWorkGroupCount;
+    FILAMENT_CHECK_PRECONDITION(workGroupCount.x <= maxCount[0] &&
+            workGroupCount.y <= maxCount[1] && workGroupCount.z <= maxCount[2])
+            << "dispatchCompute workGroupCount (" << workGroupCount.x << ", " << workGroupCount.y
+            << ", " << workGroupCount.z << ") exceeds maxComputeWorkGroupCount (" << maxCount[0]
+            << ", " << maxCount[1] << ", " << maxCount[2] << ").";
+
+    VulkanCommandBuffer& commands = mCommands.get();
+    commands.acquire(vprogram);
+
+    VulkanPipelineLayoutCache::DescriptorSetLayoutArray layouts = {};
+    fvkutils::DescriptorSetMask const descriptorSetMask = vprogram->getComputeDescriptorSetMask();
+    VulkanBarrierCollector collector;
+    size_t layoutCount = 0;
+    descriptorSetMask.forEachSetBit([&](size_t i) {
+        if (VulkanDescriptorSet* const set = mDescriptorSetCache.getBoundSet(
+                    commands, VK_PIPELINE_BIND_POINT_COMPUTE, i)) {
+            layouts[i] = set->boundLayout;
+            set->syncBarriers(collector, VK_PIPELINE_BIND_POINT_COMPUTE, nullptr);
+            layoutCount = i + 1;
+        }
+    });
+    collector.flush(commands.buffer());
+    for (size_t i = 0; i < layoutCount; ++i) {
+        if (layouts[i] == VK_NULL_HANDLE) {
+            layouts[i] = mDescriptorSetLayoutCache.getVkLayout({});
+        }
+    }
+
+    VkPipelineLayout const pipelineLayout = mPipelineLayoutCache.getLayout(layouts, vprogram);
+    mDescriptorSetCache.commit(
+            &commands, pipelineLayout, descriptorSetMask, VK_PIPELINE_BIND_POINT_COMPUTE);
+    mPipelineCache.bindComputePipeline(&commands, vprogram, pipelineLayout);
+
+    mSetComputePushConstants.forEachSetBit([&](size_t index) {
+        if (vprogram->canWritePushConstant(
+                    ShaderStage::COMPUTE, static_cast<uint8_t>(index), mComputePushConstants[index])) {
+            vprogram->writePushConstant(commands.buffer(), pipelineLayout, ShaderStage::COMPUTE,
+                    static_cast<uint8_t>(index), mComputePushConstants[index]);
+        }
+    });
+
+    vkCmdDispatch(commands.buffer(), workGroupCount.x, workGroupCount.y, workGroupCount.z);
+    mSetComputePushConstants.reset();
 }
 
 void VulkanDriver::scissor(Viewport scissorBox) {
