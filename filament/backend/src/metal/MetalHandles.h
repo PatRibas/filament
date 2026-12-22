@@ -567,7 +567,9 @@ struct MetalDescriptorSet : public HwDescriptorSet {
     tsl::robin_map<descriptor_binding_t, TextureBinding> textures;
 
     std::vector<id<MTLResource>> vertexResources;
+    std::vector<id<MTLResource>> vertexReadWriteResources;
     std::vector<id<MTLResource>> fragmentResources;
+    std::vector<id<MTLResource>> fragmentReadWriteResources;
 
     std::vector<std::shared_ptr<MetalExternalImage>> externalImages;
 

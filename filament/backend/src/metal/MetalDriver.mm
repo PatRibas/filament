@@ -443,6 +443,9 @@ void MetalDriver::updateDescriptorSetBuffer(
 
     auto* descriptorSet = handle_cast<MetalDescriptorSet>(dsh);
     auto* bo = handle_cast<MetalBufferObject>(boh);
+    if (UTILS_VERY_UNLIKELY(!bo)) {
+        return;
+    }
     id<MTLBuffer> mtlBuffer = bo->getBuffer()->getGpuBufferForDraw();
     auto const& bindings = descriptorSet->layout->getBindings();
     auto found = std::find_if(bindings.begin(), bindings.end(),
@@ -456,12 +459,16 @@ void MetalDriver::updateDescriptorSetBuffer(
     }
 
     descriptorSet->buffers[binding] = { mtlBuffer, offset, size };
+    bool const isWritable = found->type == DescriptorType::SHADER_STORAGE_BUFFER &&
+            !any(found->flags & DescriptorFlags::READ_ONLY);
     ShaderStageFlags stageFlags = found->stageFlags;
     if (any(stageFlags & ShaderStageFlags::VERTEX)) {
-        descriptorSet->vertexResources.push_back(mtlBuffer);
+        (isWritable ? descriptorSet->vertexReadWriteResources : descriptorSet->vertexResources)
+                .push_back(mtlBuffer);
     }
     if (any(stageFlags & ShaderStageFlags::FRAGMENT)) {
-        descriptorSet->fragmentResources.push_back(mtlBuffer);
+        (isWritable ? descriptorSet->fragmentReadWriteResources : descriptorSet->fragmentResources)
+                .push_back(mtlBuffer);
     }
 }
 
@@ -1566,9 +1573,11 @@ bool MetalDriver::isWorkaroundNeeded(Workaround workaround) {
 FeatureLevel MetalDriver::getFeatureLevel() {
     // FEATURE_LEVEL_3 requires >= 31 textures, which all Metal devices support. However, older
     // Metal devices only support 16 unique samplers. We could get around this in the future by
-    // virtualizing samplers.
-    if (mContext->highestSupportedGpuFamily.apple >= 6 ||
-            mContext->highestSupportedGpuFamily.mac >= 2) {
+    // virtualizing samplers. Tier 2 argument buffers are also required so FL3 SSBO counts aren't
+    // constrained by Metal's 31-entry direct buffer argument table (e.g. on Tier 1 simulators).
+    if ((mContext->highestSupportedGpuFamily.apple >= 6 ||
+            mContext->highestSupportedGpuFamily.mac >= 2) &&
+            [mContext->device argumentBuffersSupport] >= MTLArgumentBuffersTier2) {
         return FeatureLevel::FEATURE_LEVEL_3;
     }
     return FeatureLevel::FEATURE_LEVEL_2;

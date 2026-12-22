@@ -1564,7 +1564,10 @@ id<MTLArgumentEncoder> MetalDescriptorSetLayout::getArgumentEncoderSlow(id<MTLDe
                 MTLArgumentDescriptor* bufferArgument = [MTLArgumentDescriptor argumentDescriptor];
                 bufferArgument.index = binding.binding * 2;
                 bufferArgument.dataType = MTLDataTypePointer;
-                bufferArgument.access = MTLBindingAccessReadOnly;
+                bufferArgument.access = (binding.type == DescriptorType::SHADER_STORAGE_BUFFER &&
+                                                !any(binding.flags & DescriptorFlags::READ_ONLY))
+                        ? MTLBindingAccessReadWrite
+                        : MTLBindingAccessReadOnly;
                 [arguments addObject:bufferArgument];
                 break;
             }
@@ -1628,49 +1631,41 @@ MetalDescriptorSet::MetalDescriptorSet(MetalDescriptorSetLayout* layout) noexcep
     : layout(layout) {}
 
 void MetalDescriptorSet::finalize(MetalDriver* driver) {
+    auto useStageResources = [](id<MTLRenderCommandEncoder> encoder,
+            std::vector<id<MTLResource>> const& resources, MTLResourceUsage usage,
+            MTLRenderStages stages) {
+        if (resources.empty()) {
+            return;
+        }
+#if defined(FILAMENT_APPLETV)
+        [encoder useResources:resources.data() count:resources.size() usage:usage stages:stages];
+#else
+        if (@available(iOS 13.0, *)) {
+            [encoder useResources:resources.data() count:resources.size() usage:usage stages:stages];
+        } else {
+            [encoder useResources:resources.data() count:resources.size() usage:usage];
+        }
+#endif
+    };
+    auto encoder = driver->mContext->currentRenderPassEncoder;
 #if defined(FILAMENT_APPLETV)
     // The tvOS floor (17.0) predates none of the stages: variants, and the stage-less
     // useResource(s) variants are deprecated there (-Werror); always use stages:.
-    [driver->mContext->currentRenderPassEncoder useResource:driver->mContext->emptyBuffer
-                                                      usage:MTLResourceUsageRead
-                                                     stages:MTLRenderStageVertex | MTLRenderStageFragment];
-    [driver->mContext->currentRenderPassEncoder
-            useResource:getOrCreateEmptyTexture(driver->mContext)
-                  usage:MTLResourceUsageRead
-                 stages:MTLRenderStageVertex | MTLRenderStageFragment];
-    [driver->mContext->currentRenderPassEncoder useResources:vertexResources.data()
-                                                       count:vertexResources.size()
-                                                       usage:MTLResourceUsageRead
-                                                      stages:MTLRenderStageVertex];
-    [driver->mContext->currentRenderPassEncoder useResources:fragmentResources.data()
-                                                       count:fragmentResources.size()
-                                                       usage:MTLResourceUsageRead
-                                                      stages:MTLRenderStageFragment];
+    [encoder useResource:driver->mContext->emptyBuffer
+                   usage:MTLResourceUsageRead
+                  stages:MTLRenderStageVertex | MTLRenderStageFragment];
+    [encoder useResource:getOrCreateEmptyTexture(driver->mContext)
+                   usage:MTLResourceUsageRead
+                  stages:MTLRenderStageVertex | MTLRenderStageFragment];
 #else
-    [driver->mContext->currentRenderPassEncoder useResource:driver->mContext->emptyBuffer
-                                                      usage:MTLResourceUsageRead];
-    [driver->mContext->currentRenderPassEncoder
-            useResource:getOrCreateEmptyTexture(driver->mContext)
-                  usage:MTLResourceUsageRead];
-
-    if (@available(iOS 13.0, *)) {
-        [driver->mContext->currentRenderPassEncoder useResources:vertexResources.data()
-                                                           count:vertexResources.size()
-                                                           usage:MTLResourceUsageRead
-                                                          stages:MTLRenderStageVertex];
-        [driver->mContext->currentRenderPassEncoder useResources:fragmentResources.data()
-                                                           count:fragmentResources.size()
-                                                           usage:MTLResourceUsageRead
-                                                          stages:MTLRenderStageFragment];
-    } else {
-        [driver->mContext->currentRenderPassEncoder useResources:vertexResources.data()
-                                                           count:vertexResources.size()
-                                                           usage:MTLResourceUsageRead];
-        [driver->mContext->currentRenderPassEncoder useResources:fragmentResources.data()
-                                                           count:fragmentResources.size()
-                                                           usage:MTLResourceUsageRead];
-    }
+    [encoder useResource:driver->mContext->emptyBuffer usage:MTLResourceUsageRead];
+    [encoder useResource:getOrCreateEmptyTexture(driver->mContext) usage:MTLResourceUsageRead];
 #endif
+    constexpr MTLResourceUsage kReadWrite = MTLResourceUsageRead | MTLResourceUsageWrite;
+    useStageResources(encoder, vertexResources, MTLResourceUsageRead, MTLRenderStageVertex);
+    useStageResources(encoder, vertexReadWriteResources, kReadWrite, MTLRenderStageVertex);
+    useStageResources(encoder, fragmentResources, MTLResourceUsageRead, MTLRenderStageFragment);
+    useStageResources(encoder, fragmentReadWriteResources, kReadWrite, MTLRenderStageFragment);
 }
 
 id<MTLBuffer> MetalDescriptorSet::finalizeAndGetBuffer(MetalDriver* driver, ShaderStage stage) {
