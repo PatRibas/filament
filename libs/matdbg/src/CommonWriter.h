@@ -334,16 +334,30 @@ const char* toString(backend::ShaderStageFlags flags) noexcept {
 }
 
 inline
-const char* toString(backend::DescriptorFlags flags) noexcept {
-    switch (uint8_t(flags)) {
-        case uint8_t(backend::DescriptorFlags::DYNAMIC_OFFSET):
-            return "dynamic offset";
-        case uint8_t(backend::DescriptorFlags::UNFILTERABLE):
-            return "unfilterable";
-        case uint8_t(backend::DescriptorFlags::DYNAMIC_OFFSET | backend::DescriptorFlags::UNFILTERABLE):
-            return "dynamic offset | unfilterable";
+std::string toString(backend::DescriptorFlags flags) noexcept {
+    if (flags == backend::DescriptorFlags::NONE) {
+        return "none";
     }
-    return "--";
+    std::string out;
+    auto append = [&out](const char* label) {
+        if (!out.empty()) {
+            out += " | ";
+        }
+        out += label;
+    };
+    if (any(flags & backend::DescriptorFlags::DYNAMIC_OFFSET)) {
+        append("dynamic offset");
+    }
+    if (any(flags & backend::DescriptorFlags::UNFILTERABLE)) {
+        append("unfilterable");
+    }
+    if (any(flags & backend::DescriptorFlags::READ_ONLY)) {
+        append("readonly");
+    }
+    if (any(flags & backend::DescriptorFlags::WRITE_ONLY)) {
+        append("writeonly");
+    }
+    return out.empty() ? "--" : out;
 }
 
 // Returns a human-readable variant description.

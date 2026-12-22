@@ -53,6 +53,11 @@ public:
             size_t vertexLineOffset,
             MaterialBuilder::MaterialDomain materialDomain) noexcept;
 
+    static bool extractBuffers(std::string_view shaderCode,
+            filament::backend::ShaderStageFlags stage,
+            MaterialBuilder::PreprocessorDefineList const& defines,
+            MaterialBuilder::BufferList& inOutBuffers) noexcept;
+
     std::string createSurfaceVertexProgram(filament::backend::ShaderModel shaderModel,
             MaterialBuilder::TargetApi targetApi, MaterialBuilder::TargetLanguage targetLanguage,
             MaterialBuilder::FeatureLevel featureLevel,
@@ -120,7 +125,9 @@ private:
             uint32_t apiLevel) const noexcept;
 
     static void appendShader(utils::io::sstream& ss,
-            const utils::CString& shader, size_t lineOffset) noexcept;
+            const utils::CString& shader, size_t lineOffset,
+            MaterialInfo::BufferContainer const& buffers = {},
+            MaterialBuilder::PreprocessorDefineList const* defines = nullptr) noexcept;
 
     static bool hasSkinningOrMorphing(
             filament::Variant variant,

@@ -114,7 +114,11 @@ constexpr wgpu::Limits REQUIRED_LIMITS = {
     // This is the minimum we require (feature levels 1 and 2). Higher limits, when supported by
     // the adapter, should be requested at device creation instead (see the TODO there).
     .maxSamplersPerShaderStage = 16,
-    .maxStorageBuffersPerShaderStage = filament::backend::MAX_SSBO_COUNT,
+    // Require the FL2 minimum; higher limits supported by the adapter are requested at device
+    // creation below.
+    .maxStorageBuffersPerShaderStage = filament::backend::FEATURE_LEVEL_CAPS
+            [static_cast<size_t>(filament::backend::FeatureLevel::FEATURE_LEVEL_2)]
+                    .MAX_SSBO_COUNT,
     .maxVertexBuffers = 8, // TODO should be set to filament::backend::MAX_VERTEX_BUFFER_COUNT,
     .maxVertexAttributes = filament::backend::MAX_VERTEX_ATTRIBUTE_COUNT,
 };

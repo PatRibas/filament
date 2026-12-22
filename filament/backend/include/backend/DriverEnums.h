@@ -114,7 +114,8 @@ static constexpr uint64_t SWAP_CHAIN_CONFIG_MSAA_4_SAMPLES      = 0x80;
 static constexpr size_t MAX_VERTEX_ATTRIBUTE_COUNT  = 16;   // This is guaranteed by OpenGL ES.
 static constexpr size_t MAX_SAMPLER_COUNT           = 62;   // Maximum needed at feature level 3.
 static constexpr size_t MAX_VERTEX_BUFFER_COUNT     = 16;   // Max number of bound buffer objects.
-static constexpr size_t MAX_SSBO_COUNT              = 4;    // This is guaranteed by OpenGL ES.
+static constexpr size_t MAX_SSBO_COUNT              = 30;   // Maximum needed at feature level 3.
+static constexpr size_t RESERVED_SSBO_COUNT         = 2;    // Reserved for Filament's own use in non-compute materials.
 static constexpr size_t MAX_DESCRIPTOR_SET_COUNT    = 4;    // This is guaranteed by Vulkan.
 static constexpr size_t MAX_DESCRIPTOR_COUNT        = 64;   // per set
 
@@ -131,12 +132,18 @@ static constexpr size_t MAX_INDEX_COUNT             = (size_t(1) << INDEX_COUNT_
 static constexpr struct {
     const size_t MAX_VERTEX_SAMPLER_COUNT;
     const size_t MAX_FRAGMENT_SAMPLER_COUNT;
+    const size_t MAX_SSBO_COUNT;
 } FEATURE_LEVEL_CAPS[4] = {
-        {  0,  0 }, // do not use
-        { 16, 16 }, // guaranteed by OpenGL ES, Vulkan, Metal And WebGPU
-        { 16, 16 }, // guaranteed by OpenGL ES, Vulkan, Metal And WebGPU
-        { 31, 31 }, // guaranteed by Metal
+        {  0,  0,  0 }, // do not use
+        { 16, 16,  0 }, // guaranteed by OpenGL ES, Vulkan, Metal and WebGPU
+        { 16, 16,  4 }, // guaranteed by OpenGL ES, Vulkan, Metal and WebGPU
+        { 31, 31, 30 }, // guaranteed by Metal (samplers) and Vulkan Roadmap 2022 / AVP 2025 / SwiftShader (SSBOs)
 };
+
+static_assert(FEATURE_LEVEL_CAPS[2].MAX_SSBO_COUNT > RESERVED_SSBO_COUNT,
+        "FEATURE_LEVEL_2 must provide more SSBOs than RESERVED_SSBO_COUNT.");
+static_assert(FEATURE_LEVEL_CAPS[3].MAX_SSBO_COUNT <= MAX_SSBO_COUNT,
+        "FEATURE_LEVEL_3 MAX_SSBO_COUNT must not exceed MAX_SSBO_COUNT.");
 
 static_assert(MAX_VERTEX_BUFFER_COUNT <= MAX_VERTEX_ATTRIBUTE_COUNT,
         "The number of buffer objects that can be attached to a VertexBuffer must be "
@@ -155,8 +162,8 @@ static constexpr uint8_t EXTERNAL_SAMPLER_DATA_INDEX_UNUSED =
 enum class FeatureLevel : uint8_t {
     FEATURE_LEVEL_0 = 0,  //!< OpenGL ES 2.0 features
     FEATURE_LEVEL_1,      //!< OpenGL ES 3.0 features (default)
-    FEATURE_LEVEL_2,      //!< OpenGL ES 3.1 features + 16 textures units + cubemap arrays
-    FEATURE_LEVEL_3       //!< OpenGL ES 3.1 features + 31 textures units + cubemap arrays
+    FEATURE_LEVEL_2,      //!< OpenGL ES 3.1 features + 16 texture units + 4 SSBOs + cubemap arrays
+    FEATURE_LEVEL_3       //!< OpenGL ES 3.1 features + 31 texture units + 30 SSBOs + cubemap arrays
 };
 
 constexpr std::string_view to_string(FeatureLevel level) noexcept {
@@ -516,6 +523,10 @@ enum class DescriptorFlags : uint8_t {
 
     // To indicate a texture/sampler type should be unfiltered.
     UNFILTERABLE = 0x02,
+
+    // Indicate a SHADER_STORAGE_BUFFER or STORAGE_IMAGE_* is read-only or write-only.
+    READ_ONLY = 0x04,
+    WRITE_ONLY = 0x08,
 };
 
 using descriptor_set_t = uint8_t;

@@ -148,13 +148,16 @@ public:
 
     // generate buffers
     utils::io::sstream& generateBuffers(utils::io::sstream& out,
-            MaterialInfo::BufferContainer const& buffers) const;
+            filament::DescriptorSetBindingPoints set,
+            MaterialInfo::BufferContainer const& buffers, ShaderStage stage) const;
 
     // generate an interface block
     utils::io::sstream& generateBufferInterfaceBlock(utils::io::sstream& out, ShaderStage stage,
             filament::DescriptorSetBindingPoints set,
             filament::backend::descriptor_binding_t binding,
             const filament::BufferInterfaceBlock& uib) const;
+
+    static utils::io::sstream& emitMemoryQualifiers(utils::io::sstream& out, uint8_t qualifiers);
 
     // generate material properties getters
     static utils::io::sstream& generateMaterialProperty(utils::io::sstream& out,

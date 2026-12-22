@@ -342,8 +342,11 @@ public:
             bool multisample = false, const char* UTILS_NULLABLE transformName = "",
             std::optional<ShaderStageFlags> stages = {});
 
-    UTILS_NOAPIGEN
-    MaterialBuilder& buffer(filament::BufferInterfaceBlock bib);
+    //! Add a shader storage buffer parameter to this material.
+    //! `stages` may be omitted for `MaterialDomain::COMPUTE` (defaulting to `COMPUTE`), and is
+    //! required for `SURFACE` and `POST_PROCESS` materials.
+    MaterialBuilder& buffer(
+            const char* UTILS_NONNULL name, std::optional<ShaderStageFlags> stages = {});
 
     //! Custom variables (all float4).
     MaterialBuilder& variable(Variable v, const char* UTILS_NONNULL name) noexcept;
@@ -422,7 +425,6 @@ public:
      *             reporting
      */
     MaterialBuilder& materialVertex(const char* UTILS_NONNULL code, size_t line = 0) noexcept;
-
 
     MaterialBuilder& quality(ShaderQuality quality) noexcept;
 
@@ -825,11 +827,23 @@ public:
     // Returns true if any of the parameter samplers matches the specified type.
     bool hasSamplerType(SamplerType samplerType) const noexcept;
 
+    UTILS_NOAPIGEN
+    static bool isValidGlslIdentifier(std::string_view name) noexcept;
+
     static constexpr size_t MAX_SUBPASS_COUNT = 1;
-    static constexpr size_t MAX_BUFFERS_COUNT = 4;
+    static constexpr size_t MAX_BUFFERS_COUNT = filament::backend::MAX_SSBO_COUNT;
     using ParameterList = std::vector<Parameter>;
     using SubpassList = Parameter[MAX_SUBPASS_COUNT];
-    using BufferList = std::vector<std::unique_ptr<filament::BufferInterfaceBlock>>;
+    struct Buffer {
+        utils::CString name;
+        std::optional<ShaderStageFlags> declaredStages;
+        ShaderStageFlags stages = ShaderStageFlags::NONE;
+        ShaderStageFlags foundStages = ShaderStageFlags::NONE;
+        std::string normalizedBody;
+        std::string missingPrecision;
+        uint8_t qualifiers = 0;
+    };
+    using BufferList = std::vector<Buffer>;
     using ConstantList = std::vector<Constant>;
     using PushConstantList = std::vector<PushConstant>;
 
@@ -944,6 +958,7 @@ private:
     VariableList mVariables;
     OutputList mOutputs;
     BufferList mBuffers;
+    bool mResourceValidationFailed = false;
 
     ShaderQuality mShaderQuality = ShaderQuality::DEFAULT;
     FeatureLevel mFeatureLevel = FeatureLevel::FEATURE_LEVEL_1;

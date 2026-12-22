@@ -54,8 +54,9 @@ MetalArgumentBuffer::Builder& MetalArgumentBuffer::Builder::sampler(
 }
 
 MetalArgumentBuffer::Builder& MetalArgumentBuffer::Builder::buffer(
-        size_t index, const std::string& type, const std::string& name) noexcept {
-    mArguments.emplace_back(BufferArgument { name, index, type });
+        size_t index, const std::string& type, const std::string& name,
+        AddressSpace addressSpace) noexcept {
+    mArguments.emplace_back(BufferArgument { name, index, type, addressSpace });
     return *this;
 }
 
@@ -125,7 +126,18 @@ std::ostream& MetalArgumentBuffer::Builder::SamplerArgument::write(std::ostream&
 }
 
 std::ostream& MetalArgumentBuffer::Builder::BufferArgument::write(std::ostream& os) const {
-    os << "constant " << type << "* " << name << " [[id(" << index << ")]];" << std::endl;
+    switch (addressSpace) {
+        case AddressSpace::CONSTANT:
+            os << "constant ";
+            break;
+        case AddressSpace::DEVICE:
+            os << "device ";
+            break;
+        case AddressSpace::CONST_DEVICE:
+            os << "const device ";
+            break;
+    }
+    os << type << "* " << name << " [[id(" << index << ")]];" << std::endl;
     return os;
 }
 

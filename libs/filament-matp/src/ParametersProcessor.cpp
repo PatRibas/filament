@@ -115,6 +115,10 @@ static Status processInterpolation(MaterialBuilder& builder, const JsonishValue&
  * "float[2foo]" returns 0 and "float[2foo]" is unmodified
  */
 static ssize_t extractArraySize(std::string& type) {
+    while (!type.empty() && isspace(static_cast<unsigned char>(type.back()))) {
+        type.pop_back();
+    }
+
     auto start = type.find_first_of('[');
     // Not an array
     if (start == std::string::npos) {
@@ -133,16 +137,60 @@ static ssize_t extractArraySize(std::string& type) {
         return 0;
     }
 
-    // Remove the [...] bit
-    type.erase(start);
-
     // handle an empty size array: []
     if (end - start == 1) {
+        type.erase(start);
         return -1;
     }
 
-    // Return the size (we already validated this part of the string contains only digits)
-    return (ssize_t)std::stoul(type.c_str() + start + 1, nullptr);
+    // Parse the size before erasing (we already validated this part of the string contains only digits)
+    unsigned long const parsedSize = std::stoul(type.c_str() + start + 1, nullptr);
+    if (parsedSize == 0) {
+        // Explicit [0] is invalid in GLSL; leave type untouched so type validation rejects it.
+        return 0;
+    }
+
+    // Remove the [...] bit
+    type.erase(start);
+    return (ssize_t)parsedSize;
+}
+
+static Status parseStages(const JsonishValue* stagesValue, const char* section, const char* kind,
+        std::string_view entryName, bool allowEmpty,
+        std::optional<filament::backend::ShaderStageFlags>& outStages) noexcept {
+    using filament::backend::ShaderStageFlags;
+    if (!stagesValue) {
+        return Status::ok();
+    }
+    if (stagesValue->getType() != JsonishValue::ARRAY) {
+        io::sstream errorMessage;
+        errorMessage << section << ": stages must be an ARRAY.";
+        return Status::invalidArgument(errorMessage.c_str());
+    }
+    ShaderStageFlags parsedStages = ShaderStageFlags::NONE;
+    for (auto const* value : stagesValue->toJsonArray()->getElements()) {
+        if (value->getType() != JsonishValue::Type::STRING) {
+            io::sstream errorMessage;
+            errorMessage << section << ": stages must be an array of STRINGs.";
+            return Status::invalidArgument(errorMessage.c_str());
+        }
+        auto const& stageString = value->toJsonString()->getString();
+        if (!Enums::isValid<ShaderStageType>(stageString)) {
+            io::sstream errorMessage;
+            errorMessage << section << ": the stage '" << stageString
+                         << "' for " << kind << " '" << entryName
+                         << "' is not a valid shader stage.";
+            return Status::invalidArgument(errorMessage.c_str());
+        }
+        parsedStages |= Enums::toEnum<ShaderStageType>(stageString);
+    }
+    if (!allowEmpty && parsedStages == ShaderStageFlags::NONE) {
+        io::sstream errorMessage;
+        errorMessage << section << ": stages array must not be empty.";
+        return Status::invalidArgument(errorMessage.c_str());
+    }
+    outStages = parsedStages;
+    return Status::ok();
 }
 
 static Status processParameter(MaterialBuilder& builder, const JsonishObject& jsonObject) noexcept {
@@ -207,37 +255,20 @@ static Status processParameter(MaterialBuilder& builder, const JsonishObject& js
     auto typeString = typeValue->toJsonString()->getString();
     auto nameString = nameValue->toJsonString()->getString();
 
-    const JsonishValue* stagesValue = jsonObject.getValue("stages");
-    using filament::backend::ShaderStageFlags;
-    std::optional<ShaderStageFlags> stages;
-    if (stagesValue) {
-        ShaderStageFlags parsedStages = ShaderStageFlags::NONE;
-        if (stagesValue->getType() != JsonishValue::ARRAY) {
-            return Status::invalidArgument("parameters: stages must be an ARRAY.");
-        }
-        for (auto value: stagesValue->toJsonArray()->getElements()) {
-            if (value->getType() == JsonishValue::Type::STRING) {
-                using namespace std::literals;
-                using Qualifier = filament::BufferInterfaceBlock::Qualifier;
-                auto stageString = value->toJsonString()->getString();
-                if (Enums::isValid<ShaderStageType>(stageString)) {
-                    parsedStages |= Enums::toEnum<ShaderStageType>(stageString);
-                } else {
-                    io::sstream errorMessage;
-                    errorMessage << "stages: the stage '" << stageString <<
-                                       "' for parameter with name '" << nameString <<
-                                       "' is not a valid shader stage.";
-                    return Status::invalidArgument(errorMessage.c_str());
-                }
-                continue;
-            }
-            return Status::invalidArgument(
-                    "parameters: stages must be an array of STRINGs.");
-        }
-        stages = parsedStages;
+    std::optional<filament::backend::ShaderStageFlags> stages;
+    if (Status const stageStatus = parseStages(
+                jsonObject.getValue("stages"), "parameters", "parameter with name", nameString,
+                /*allowEmpty=*/true, stages);
+            !stageStatus.isOk()) {
+        return stageStatus;
     }
 
-    size_t const arraySize = extractArraySize(typeString);
+    ssize_t const parsedArraySize = extractArraySize(typeString);
+    if (parsedArraySize < 0) {
+        return Status::invalidArgument(
+                "parameters: unsized arrays ('[]') are not supported in material parameters.");
+    }
+    size_t const arraySize = size_t(parsedArraySize);
 
     if (Enums::isValid<UniformType>(typeString)) {
         if (stages.has_value()) {
@@ -430,8 +461,18 @@ static Status processConstants(MaterialBuilder& builder, const JsonishValue& v) 
     return Status::ok();
 }
 
-static Status processBufferField(filament::BufferInterfaceBlock::Builder& builder,
-        const JsonishObject& jsonObject) noexcept {
+static Status processBuffer(MaterialBuilder& builder,
+        const JsonishObject& jsonObject,
+        std::vector<std::string>& seenBufferNames) noexcept {
+    for (auto const& [key, _] : jsonObject.getEntries()) {
+        if (key != "name" && key != "stages") {
+            io::sstream errorMessage;
+            errorMessage << "buffers: unexpected key '" << key
+                         << "' (only 'name' and 'stages' are supported; specify memory qualifiers "
+                            "such as 'readonly' directly on the GLSL buffer declaration).";
+            return Status::invalidArgument(errorMessage.c_str());
+        }
+    }
 
     const JsonishValue* nameValue = jsonObject.getValue("name");
     if (!nameValue) {
@@ -441,139 +482,41 @@ static Status processBufferField(filament::BufferInterfaceBlock::Builder& builde
         return Status::invalidArgument("buffers: name value must be STRING.");
     }
 
-    const JsonishValue* typeValue = jsonObject.getValue("type");
-    if (!typeValue) {
-        return Status::invalidArgument("buffers: entry without key 'type'.");
+    auto const& nameString = nameValue->toJsonString()->getString();
+    if (!MaterialBuilder::isValidGlslIdentifier(nameString)) {
+        return Status::invalidArgument(
+                "buffers: 'name' must be a non-empty valid GLSL identifier.");
     }
-    if (typeValue->getType() != JsonishValue::STRING) {
-        return Status::invalidArgument("buffers: type value must be STRING.");
-    }
-
-    const JsonishValue* precisionValue = jsonObject.getValue("precision");
-    if (precisionValue) {
-        if (precisionValue->getType() != JsonishValue::STRING) {
-            return Status::invalidArgument("buffers: precision must be a STRING.");
-        }
-
-        auto precisionString = precisionValue->toJsonString();
-        if (!Enums::isValid<ParameterPrecision>(precisionString->getString())){
-            return logEnumIssue("buffers", *precisionString, Enums::map<ParameterPrecision>());
-        }
-    }
-
-    auto typeString = typeValue->toJsonString()->getString();
-    auto nameString = nameValue->toJsonString()->getString();
-
-    size_t arraySize = extractArraySize(typeString);
-
-    if (Enums::isValid<UniformType>(typeString)) {
-        MaterialBuilder::UniformType type = Enums::toEnum<UniformType>(typeString);
-        ParameterPrecision precision = ParameterPrecision::DEFAULT;
-        if (precisionValue) {
-            precision = Enums::toEnum<ParameterPrecision>(
-                    precisionValue->toJsonString()->getString());
-        }
-        if (arraySize == -1) {
-            builder.addVariableSizedArray({
-                { nameString.data(), nameString.size() }, 0, type, precision });
-        } else {
-            builder.add({{
-                { nameString.data(), nameString.size() }, uint32_t(arraySize), type, precision } });
-        }
-    } else {
+    if (std::find(seenBufferNames.begin(), seenBufferNames.end(), nameString) !=
+            seenBufferNames.end()) {
         io::sstream errorMessage;
-        errorMessage << "buffers: the type '" << typeString << "' for parameter with name '"
-                  << nameString << "' is not a valid buffer field type.";
+        errorMessage << "buffers: duplicate buffer name '" << nameString << "'.";
         return Status::invalidArgument(errorMessage.c_str());
     }
+    if (seenBufferNames.size() >= MaterialBuilder::MAX_BUFFERS_COUNT) {
+        return Status::invalidArgument("buffers: exceeded maximum number of shader storage buffers.");
+    }
 
+    std::optional<filament::backend::ShaderStageFlags> stages;
+    if (Status const stageStatus = parseStages(
+                jsonObject.getValue("stages"), "buffers", "buffer", nameString,
+                /*allowEmpty=*/false, stages);
+            !stageStatus.isOk()) {
+        return stageStatus;
+    }
+
+    seenBufferNames.push_back(nameString);
+    builder.buffer(nameString.c_str(), stages);
     return Status::ok();
 }
 
-static Status processBuffer(MaterialBuilder& builder,
-        const JsonishObject& jsonObject) noexcept {
-
-    filament::BufferInterfaceBlock::Builder bibb;
-
-    bibb.target(filament::BufferInterfaceBlock::Target::SSBO);
-    bibb.alignment(filament::BufferInterfaceBlock::Alignment::std430);
-
-    const JsonishValue* nameValue = jsonObject.getValue("name");
-    if (!nameValue) {
-        return Status::invalidArgument("buffers: entry without 'name' key.");
-    }
-    if (nameValue->getType() != JsonishValue::STRING) {
-        return Status::invalidArgument("buffers: name value must be STRING.");
-    }
-
-    const JsonishValue* qualifiersValue = jsonObject.getValue("qualifiers");
-    if (!qualifiersValue) {
-        return Status::invalidArgument("buffers: entry without key 'qualifiers'.");
-    }
-    if (qualifiersValue->getType() != JsonishValue::ARRAY) {
-        return Status::invalidArgument("buffers: qualifiers value must be an ARRAY.");
-    }
-
-    const JsonishValue* fieldsValue = jsonObject.getValue("fields");
-    if (!fieldsValue) {
-        return Status::invalidArgument("buffers: entry without key 'fields'.");
-    }
-    if (fieldsValue->getType() != JsonishValue::ARRAY) {
-        return Status::invalidArgument("buffers: fields value must be an ARRAY.");
-    }
-
-    auto nameString = nameValue->toJsonString()->getString();
-    bibb.name({ nameString.data(), nameString.size() });
-
-    for (auto value : qualifiersValue->toJsonArray()->getElements()) {
-        if (value->getType() == JsonishValue::Type::STRING) {
-            using namespace std::literals;
-            using Qualifier = filament::BufferInterfaceBlock::Qualifier;
-            auto qualifierString = value->toJsonString()->getString();
-            if (qualifierString == "coherent"sv) {
-                bibb.qualifier(Qualifier::COHERENT);
-            } else if (qualifierString == "writeonly"sv) {
-                bibb.qualifier(Qualifier::WRITEONLY);
-            } else if (qualifierString == "readonly"sv) {
-                bibb.qualifier(Qualifier::READONLY);
-            } else if (qualifierString == "volatile"sv) {
-                bibb.qualifier(Qualifier::VOLATILE);
-            } else if (qualifierString == "restrict"sv) {
-                bibb.qualifier(Qualifier::RESTRICT);
-            }
-            continue;
-        }
-        return Status::invalidArgument("buffers: qualifiers must be an array of STRINGs.");
-    }
-
-    Status status;
-    for (auto value : fieldsValue->toJsonArray()->getElements()) {
-
-        if (bibb.hasVariableSizeArray()) {
-            return Status::invalidArgument(
-                    "buffers: a variable size array must be the only and last field.");
-        }
-
-        if (value->getType() == JsonishValue::Type::OBJECT) {
-            Status s = processBufferField(bibb, *value->toJsonObject());
-            if (!s.isOk()) {
-                status = s;
-            }
-            continue;
-        }
-        return Status::invalidArgument("buffers: fields must be an array of OBJECTs.");
-    }
-
-    builder.buffer(bibb.build());
-    return status;
-}
-
 static Status processBuffers(MaterialBuilder& builder, const JsonishValue& v) {
-    auto jsonArray = v.toJsonArray();
+    auto const* jsonArray = v.toJsonArray();
+    std::vector<std::string> seenBufferNames;
     Status status;
-    for (auto value : jsonArray->getElements()) {
+    for (auto const* value : jsonArray->getElements()) {
         if (value->getType() == JsonishValue::Type::OBJECT) {
-            Status s = processBuffer(builder, *value->toJsonObject());
+            Status const s = processBuffer(builder, *value->toJsonObject(), seenBufferNames);
             if (!s.isOk()) {
                 status = s;
             }

@@ -19,6 +19,7 @@
 #include "MaterialParser.h"
 #include "RenderPass.h"
 
+#include "details/BufferObject.h"
 #include "details/Engine.h"
 #include "details/Material.h"
 #include "details/Stream.h"
@@ -388,6 +389,29 @@ void FMaterialInstance::setParameterImpl(std::string_view const name,
         mDescriptorSet.setSampler(mMaterial->getDescriptorSetLayout(),
             binding, handle, sampler.getSamplerParams());
     }
+}
+
+void FMaterialInstance::setParameterImpl(std::string_view const name,
+        FBufferObject const* buffer, uint32_t const offset, uint32_t size) {
+    FILAMENT_CHECK_PRECONDITION(buffer)
+            << "Shader storage buffer parameter cannot be null.";
+    FILAMENT_CHECK_PRECONDITION(any(buffer->getBindingType() &
+            BufferObject::BindingType::SHADER_STORAGE))
+            << "Buffer for shader storage parameter \"" << name
+            << "\" does not include SHADER_STORAGE.";
+    FILAMENT_CHECK_PRECONDITION((offset & 0x3u) == 0)
+            << "Shader storage buffer offset must be a multiple of 4 bytes.";
+    FILAMENT_CHECK_PRECONDITION(offset < buffer->getByteCount())
+            << "Shader storage buffer offset is outside the buffer.";
+
+    if (size == 0) {
+        size = uint32_t(buffer->getByteCount() - offset);
+    }
+    FILAMENT_CHECK_PRECONDITION(size <= buffer->getByteCount() - offset)
+            << "Shader storage buffer range is outside the buffer.";
+
+    mDescriptorSet.setBuffer(mMaterial->getDescriptorSetLayout(),
+            mMaterial->getBufferBinding(name), buffer->getHwHandle(), offset, size);
 }
 
 void FMaterialInstance::setMaskThreshold(float const threshold) noexcept {

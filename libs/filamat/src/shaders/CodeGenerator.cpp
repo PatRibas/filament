@@ -599,19 +599,52 @@ const char* CodeGenerator::getUniformPrecisionQualifier(UniformType const type, 
 }
 
 io::sstream& CodeGenerator::generateBuffers(io::sstream& out,
-        MaterialInfo::BufferContainer const& buffers) const {
+        DescriptorSetBindingPoints const set,
+        MaterialInfo::BufferContainer const& buffers, ShaderStage const stage) const {
+    if (buffers.empty()) {
+        return out;
+    }
 
-    for (auto const* buffer : buffers) {
+    // On OpenGL ES, SSBOs share a single flat binding space and cannot be rebound via
+    // glShaderStorageBlockBinding; keep the first RESERVED_SSBO_COUNT slots free for Filament's
+    // internal bindings in non-compute materials.
+    if (mTargetApi == TargetApi::OPENGL && stage != ShaderStage::COMPUTE &&
+            set == DescriptorSetBindingPoints::PER_MATERIAL &&
+            mUniqueSsboBindingPoint < uint32_t(filament::backend::RESERVED_SSBO_COUNT)) {
+        mUniqueSsboBindingPoint = uint32_t(filament::backend::RESERVED_SSBO_COUNT);
+    }
 
-        // FIXME: we need to get the bindings for the SSBOs and that will depend on the samplers
-        descriptor_binding_t binding = 0;
-
-        if (mTargetApi == TargetApi::OPENGL) {
-            // For OpenGL, the set is not used bug the binding must be unique.
-            binding = getUniqueSsboBindingPoint();
+    for (auto const& buffer : buffers) {
+        uint32_t const binding = (mTargetApi == TargetApi::OPENGL)
+                ? getUniqueSsboBindingPoint()
+                : uint32_t(buffer.binding);
+        if (!hasShaderType(buffer.stages, stage)) {
+            continue;
         }
-        generateBufferInterfaceBlock(out, ShaderStage::COMPUTE,
-                DescriptorSetBindingPoints::PER_MATERIAL, binding, *buffer);
+
+        uint8_t qualifiers = buffer.qualifiers;
+        if (mTargetApi == TargetApi::WEBGPU) {
+            // WGSL storage buffers only support 'read' or 'read_write' access (never 'write').
+            // Additionally, WebGPU forbids 'read_write' storage buffers in the vertex stage, so
+            // any descriptor visible to VERTEX uses ReadOnlyStorage across its visible stages.
+            qualifiers &= ~uint8_t(BufferInterfaceBlock::Qualifier::WRITEONLY);
+            if (any(buffer.stages & ShaderStageFlags::VERTEX)) {
+                qualifiers |= uint8_t(BufferInterfaceBlock::Qualifier::READONLY);
+            }
+        }
+
+        out << "#define FILAMENT_BUFFER_LAYOUT_" << buffer.name.c_str() << " layout(";
+        if (mTargetApi != TargetApi::OPENGL &&
+                (mTargetLanguage == TargetLanguage::SPIRV ||
+                        mFeatureLevel >= FeatureLevel::FEATURE_LEVEL_2)) {
+            out << "set = " << +set << ", ";
+        }
+        out << "binding = " << binding << ", std430)";
+        if (qualifiers != 0) {
+            out << ' ';
+            emitMemoryQualifiers(out, qualifiers);
+        }
+        out << '\n';
     }
     return out;
 }
@@ -748,18 +781,7 @@ io::sstream& CodeGenerator::generateBufferInterfaceBlock(io::sstream& out, Shade
     out << blockName << " ";
 
     if (uib.getTarget() == BufferInterfaceBlock::Target::SSBO) {
-        uint8_t qualifiers = uib.getQualifier();
-        while (qualifiers) {
-            uint8_t const mask = 1u << ctz(unsigned(qualifiers));
-            switch (BufferInterfaceBlock::Qualifier(qualifiers & mask)) {
-                case BufferInterfaceBlock::Qualifier::COHERENT:  out << "coherent "; break;
-                case BufferInterfaceBlock::Qualifier::WRITEONLY: out << "writeonly "; break;
-                case BufferInterfaceBlock::Qualifier::READONLY:  out << "readonly "; break;
-                case BufferInterfaceBlock::Qualifier::VOLATILE:  out << "volatile "; break;
-                case BufferInterfaceBlock::Qualifier::RESTRICT:  out << "restrict "; break;
-            }
-            qualifiers &= ~mask;
-        }
+        emitMemoryQualifiers(out, uib.getQualifier());
     }
 
     out << "{\n";
@@ -768,6 +790,21 @@ io::sstream& CodeGenerator::generateBufferInterfaceBlock(io::sstream& out, Shade
 
     out << "} " << instanceName << ";\n";
 
+    return out;
+}
+
+io::sstream& CodeGenerator::emitMemoryQualifiers(io::sstream& out, uint8_t qualifiers) {
+    while (qualifiers) {
+        uint8_t const mask = 1u << ctz(unsigned(qualifiers));
+        switch (BufferInterfaceBlock::Qualifier(qualifiers & mask)) {
+            case BufferInterfaceBlock::Qualifier::COHERENT:  out << "coherent "; break;
+            case BufferInterfaceBlock::Qualifier::WRITEONLY: out << "writeonly "; break;
+            case BufferInterfaceBlock::Qualifier::READONLY:  out << "readonly "; break;
+            case BufferInterfaceBlock::Qualifier::VOLATILE:  out << "volatile "; break;
+            case BufferInterfaceBlock::Qualifier::RESTRICT:  out << "restrict "; break;
+        }
+        qualifiers &= ~mask;
+    }
     return out;
 }
 

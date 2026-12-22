@@ -378,6 +378,7 @@ MaterialDefinition::MaterialDefinition(FEngine& engine,
     processSpecializationConstants(engine);
     processPushConstants();
     processDescriptorSets(engine);
+    processParameterNames();
 
     hasShadowSampler2DVariant = hasSurfaceVariants() &&
             mMaterialParser->hasShader(engine.getShaderModel(),
@@ -521,7 +522,6 @@ void MaterialDefinition::processMain() {
 
     perViewLayoutIndex = ColorPassDescriptorSet::getIndex(isLit, isSSR, hasFog);
 
-    processParameterNames();
 }
 
 utils::CString const& MaterialDefinition::getSource() const noexcept {
@@ -534,6 +534,7 @@ utils::CString const& MaterialDefinition::getSource() const noexcept {
 void MaterialDefinition::processParameterNames() {
     size_t const parameterCount = uniformInterfaceBlock.getFieldInfoList().size() +
             samplerInterfaceBlock.getSamplerInfoList().size() +
+            programDescriptorBindings[+DescriptorSetBindingPoints::PER_MATERIAL].size() +
             (subpassInfo.isValid ? 1 : 0);
     parameterNames.reserve(parameterCount);
 
@@ -542,6 +543,12 @@ void MaterialDefinition::processParameterNames() {
     }
     for (auto const& sampler : samplerInterfaceBlock.getSamplerInfoList()) {
         parameterNames.insert({ sampler.name.data(), sampler.name.size() });
+    }
+    for (auto const& descriptor :
+            programDescriptorBindings[+DescriptorSetBindingPoints::PER_MATERIAL]) {
+        if (descriptor.type == DescriptorType::SHADER_STORAGE_BUFFER) {
+            parameterNames.insert({ descriptor.name.data(), descriptor.name.size() });
+        }
     }
     if (subpassInfo.isValid) {
         parameterNames.insert({ subpassInfo.name.data(), subpassInfo.name.size() });
@@ -782,13 +789,21 @@ void MaterialDefinition::processDescriptorSets(FEngine& engine) {
 
     UTILS_UNUSED_IN_RELEASE bool success;
 
-    if (engine.getBackend() == Backend::OPENGL) {
+    success = mMaterialParser->getDescriptorSetLayout(&this->descriptorSetLayoutDescription);
+    assert_invariant(success);
+
+    // Non-OpenGL backends do not need descriptor binding names for shaders, except to resolve
+    // storage buffer parameter names on materials that declare them.
+    bool const needsPerMaterialBindingNames = engine.getBackend() == Backend::OPENGL ||
+            std::any_of(this->descriptorSetLayoutDescription.descriptors.begin(),
+                    this->descriptorSetLayoutDescription.descriptors.end(),
+                    [](DescriptorSetLayoutDescriptor const& d) {
+                        return d.type == DescriptorType::SHADER_STORAGE_BUFFER;
+                    });
+    if (needsPerMaterialBindingNames) {
         success = mMaterialParser->getDescriptorBindings(&programDescriptorBindings);
         assert_invariant(success);
     }
-
-    success = mMaterialParser->getDescriptorSetLayout(&this->descriptorSetLayoutDescription);
-    assert_invariant(success);
 
     // get the PER_VIEW descriptor binding info
     bool const isLit = isVariantLit || hasShadowMultiplier;

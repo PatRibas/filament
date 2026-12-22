@@ -17,11 +17,13 @@
 // Before every include so spirv.hpp exposes spv::HasResultAndType.
 #define SPV_ENABLE_UTILITY_CODE
 
+#include "GLSLPostProcessor.h"
 #include "sca/ASTHelpers.h"
 #include "sca/GLSLTools.h"
 
 #include "shaders/ShaderGenerator.h"
 
+#include <private/filament/BufferInterfaceBlock.h>
 #include <private/filament/EngineEnums.h>
 #include <private/filament/Variant.h>
 
@@ -32,12 +34,15 @@
 #include <filaflat/DictionaryReader.h>
 #include <filaflat/MaterialChunk.h>
 
+#include <spirv_glsl.hpp>
+
 #include <utils/JobSystem.h>
 #include <utils/Panic.h>
 
 #include <gtest/gtest.h>
 #include <spirv/unified1/spirv.hpp>
 
+#include <cstddef>
 #include <memory>
 #include <string>
 #include <vector>
@@ -2053,6 +2058,538 @@ TEST_F(MaterialCompiler, MetalSkipsStereoVariants) {
         EXPECT_FALSE(filament::Variant::isStereoVariant(variant));
     });
     EXPECT_TRUE(sawVertex);
+}
+
+TEST_F(MaterialCompiler, SurfaceMaterialWithSsboMetal) {
+    const std::string sharedDecl(R"(
+        readonly buffer Data {
+            highp vec4 values[];
+        } data;
+    )");
+    const std::string vertexCode = sharedDecl + R"(
+        void materialVertex(inout MaterialVertexInputs material) {
+            uint idx = uint(getInstanceIndex());
+            material.worldPosition = data.values[idx];
+        }
+    )";
+    const std::string fragmentCode = sharedDecl + R"(
+        void material(inout MaterialInputs material) {
+            prepareMaterial(material);
+            material.baseColor = data.values[0];
+        }
+    )";
+
+    MaterialBuilder builder;
+    builder.name("SurfaceMaterialWithSsboMetal");
+    builder.targetApi(MaterialBuilderBase::TargetApi::METAL);
+    builder.featureLevel(FeatureLevel::FEATURE_LEVEL_2);
+    builder.instanced(true);
+    builder.buffer("Data", ShaderStageFlags::VERTEX | ShaderStageFlags::FRAGMENT);
+    builder.materialVertex(vertexCode.c_str());
+    builder.material(fragmentCode.c_str());
+
+    const Package result = builder.build(*jobSystem);
+    EXPECT_TRUE(result.isValid());
+}
+
+TEST_F(MaterialCompiler, SurfaceMaterialWithSsboOpenGL) {
+    const std::string sharedDecl(R"(
+        readonly buffer Data {
+            highp vec4 values[];
+        } data;
+    )");
+    const std::string vertexCode = sharedDecl + R"(
+        void materialVertex(inout MaterialVertexInputs material) {
+            uint idx = uint(getInstanceIndex());
+            material.worldPosition = data.values[idx];
+        }
+    )";
+    const std::string fragmentCode = sharedDecl + R"(
+        void material(inout MaterialInputs material) {
+            prepareMaterial(material);
+            material.baseColor = data.values[0];
+        }
+    )";
+
+    MaterialBuilder builder;
+    builder.name("SurfaceMaterialWithSsboOpenGL");
+    builder.targetApi(MaterialBuilderBase::TargetApi::OPENGL);
+    builder.featureLevel(FeatureLevel::FEATURE_LEVEL_2);
+    builder.instanced(true);
+    builder.buffer("Data", ShaderStageFlags::VERTEX | ShaderStageFlags::FRAGMENT);
+    builder.materialVertex(vertexCode.c_str());
+    builder.material(fragmentCode.c_str());
+
+    const Package result = builder.build(*jobSystem);
+    EXPECT_TRUE(result.isValid());
+}
+
+TEST_F(MaterialCompiler, SharedSsboMultiStageAndUnoptimizedEssl) {
+    // Surface material sharing a standard GLSL SSBO struct (with explicit precision qualifiers so
+    // vertex and mobile fragment stages agree) across vertex and fragment stages, plus a
+    // fragment-only writable SSBO, compiled with Optimization::NONE and across all target APIs.
+    const std::string sharedHeader = R"(
+        struct RenderParticle {
+            highp float  mass;
+            bool         alive;
+            highp vec3   position;
+            mediump vec4 color;
+        };
+
+        readonly buffer Particles {
+            RenderParticle data[];
+        } particles;
+    )";
+    const std::string vertexCode = sharedHeader + R"(
+        void materialVertex(inout MaterialVertexInputs material) {
+            uint idx = uint(getInstanceIndex());
+            material.worldPosition = vec4(particles.data[idx].position, 1.0);
+        }
+    )";
+    const std::string fragmentCode = sharedHeader + R"(
+        buffer FragmentCounter {
+            uint hits;
+        } counter;
+        void material(inout MaterialInputs material) {
+            prepareMaterial(material);
+            counter.hits = 1u;
+            material.baseColor = particles.data[0].color;
+        }
+    )";
+
+    {
+        MaterialBuilder builder;
+        builder.name("RenderParticlesSubsetSsboGlsl");
+        builder.platform(MaterialBuilderBase::Platform::ALL);
+        builder.targetApi(MaterialBuilderBase::TargetApi::OPENGL);
+        builder.optimization(MaterialBuilderBase::Optimization::NONE);
+        builder.featureLevel(FeatureLevel::FEATURE_LEVEL_2);
+        builder.instanced(true);
+        builder.buffer("Particles", ShaderStageFlags::VERTEX | ShaderStageFlags::FRAGMENT);
+        builder.buffer("FragmentCounter", ShaderStageFlags::FRAGMENT);
+        builder.materialVertex(vertexCode.c_str());
+        builder.material(fragmentCode.c_str());
+        EXPECT_TRUE(builder.build(*jobSystem).isValid());
+    }
+
+    {
+        MaterialBuilder builder;
+        builder.name("RenderParticlesSubsetSsboAllApis");
+        builder.platform(MaterialBuilderBase::Platform::ALL);
+        builder.targetApi(MaterialBuilderBase::TargetApi::ALL);
+        builder.featureLevel(FeatureLevel::FEATURE_LEVEL_2);
+        builder.instanced(true);
+        builder.buffer("Particles", ShaderStageFlags::VERTEX | ShaderStageFlags::FRAGMENT);
+        builder.buffer("FragmentCounter", ShaderStageFlags::FRAGMENT);
+        builder.materialVertex(vertexCode.c_str());
+        builder.material(fragmentCode.c_str());
+        EXPECT_TRUE(builder.build(*jobSystem).isValid());
+    }
+}
+
+TEST_F(MaterialCompiler, WriteonlyAndUnnamedComputeSsboCompilesAcrossAllTargetApis) {
+    const std::string computeCode = R"(
+        struct OutElem {
+            vec4 value;
+        };
+        writeonly buffer OutputBuf {
+            OutElem data[];
+        } outputBuf;
+        buffer UnnamedBuf {
+            vec4 scalarOut;
+        };
+        void compute() {
+            uint i = getGlobalInvocationID().x;
+            outputBuf.data[i].value = vec4(1.0);
+            if (i == 0u) {
+                scalarOut = vec4(2.0);
+            }
+        }
+    )";
+
+    MaterialBuilder builder;
+    builder.name("WriteonlyAndUnnamedComputeSsbo");
+    builder.materialDomain(MaterialBuilder::MaterialDomain::COMPUTE);
+    builder.platform(MaterialBuilderBase::Platform::ALL);
+    builder.targetApi(MaterialBuilderBase::TargetApi::ALL);
+    builder.featureLevel(FeatureLevel::FEATURE_LEVEL_2);
+    builder.buffer("OutputBuf");
+    builder.buffer("UnnamedBuf");
+    builder.material(computeCode.c_str());
+
+    const Package result = builder.build(*jobSystem);
+    EXPECT_TRUE(result.isValid());
+}
+
+TEST_F(MaterialCompiler, InvalidSsboDeclarationsFailToCompile) {
+    // 0a. Undeclared GLSL `buffer` block in shader code -> must fail!
+    {
+        MaterialBuilder builder;
+        builder.name("UndeclaredSsboInComputeStage");
+        builder.materialDomain(MaterialBuilder::MaterialDomain::COMPUTE);
+        builder.targetApi(MaterialBuilderBase::TargetApi::VULKAN);
+        builder.featureLevel(FeatureLevel::FEATURE_LEVEL_2);
+        builder.material(R"(
+            buffer Bar { vec4 data[]; } bar;
+            void compute() {}
+        )");
+        EXPECT_FALSE(builder.build(*jobSystem).isValid());
+    }
+
+    // 0b. Surface material omitting required `stages` on `buffer(...)` -> must fail!
+    {
+        MaterialBuilder builder;
+        builder.name("SurfaceSsboMissingStages");
+        builder.targetApi(MaterialBuilderBase::TargetApi::VULKAN);
+        builder.featureLevel(FeatureLevel::FEATURE_LEVEL_2);
+        builder.buffer("Foo");
+        builder.material(R"(
+            readonly buffer Foo { highp vec4 data[]; } foo;
+            void material(inout MaterialInputs m) { prepareMaterial(m); }
+        )");
+        EXPECT_FALSE(builder.build(*jobSystem).isValid());
+    }
+
+    // 0c. Declared `buffer(...)` missing GLSL block in one of its declared stages -> must fail!
+    {
+        MaterialBuilder builder;
+        builder.name("SurfaceSsboMissingFragmentDefinition");
+        builder.targetApi(MaterialBuilderBase::TargetApi::VULKAN);
+        builder.featureLevel(FeatureLevel::FEATURE_LEVEL_2);
+        builder.buffer("Foo", ShaderStageFlags::VERTEX | ShaderStageFlags::FRAGMENT);
+        builder.materialVertex(R"(
+            readonly buffer Foo { highp vec4 data[]; } foo;
+            void materialVertex(inout MaterialVertexInputs m) {}
+        )");
+        builder.material(R"(
+            void material(inout MaterialInputs m) { prepareMaterial(m); }
+        )");
+        EXPECT_FALSE(builder.build(*jobSystem).isValid());
+    }
+
+    // 1. Conflicting `readonly writeonly` qualifiers on a buffer -> must fail!
+    {
+        MaterialBuilder builder;
+        builder.name("ConflictingSsboQualifiers");
+        builder.materialDomain(MaterialBuilder::MaterialDomain::COMPUTE);
+        builder.targetApi(MaterialBuilderBase::TargetApi::VULKAN);
+        builder.featureLevel(FeatureLevel::FEATURE_LEVEL_2);
+        builder.buffer("Foo");
+        builder.material(R"(
+            readonly writeonly buffer Foo {
+                vec4 data[];
+            } foo;
+            void compute() {}
+        )");
+        EXPECT_FALSE(builder.build(*jobSystem).isValid());
+    }
+
+    // 2. Duplicate buffer block names inside the same shader stage -> must fail!
+    {
+        MaterialBuilder builder;
+        builder.name("DuplicateSsboBlockName");
+        builder.materialDomain(MaterialBuilder::MaterialDomain::COMPUTE);
+        builder.targetApi(MaterialBuilderBase::TargetApi::VULKAN);
+        builder.featureLevel(FeatureLevel::FEATURE_LEVEL_2);
+        builder.buffer("Foo");
+        builder.material(R"(
+            buffer Foo { vec4 a[]; } fooA;
+            readonly buffer Foo { vec4 b[]; } fooB;
+            void compute() {}
+        )");
+        EXPECT_FALSE(builder.build(*jobSystem).isValid());
+    }
+
+    // 3. Cross-stage qualifier or definition mismatch for the same buffer block name -> must fail!
+    {
+        MaterialBuilder builder;
+        builder.name("CrossStageSsboQualifierMismatch");
+        builder.targetApi(MaterialBuilderBase::TargetApi::VULKAN);
+        builder.featureLevel(FeatureLevel::FEATURE_LEVEL_2);
+        builder.buffer("Foo", ShaderStageFlags::VERTEX | ShaderStageFlags::FRAGMENT);
+        builder.materialVertex(R"(
+            readonly buffer Foo { highp vec4 a[]; } foo;
+            void materialVertex(inout MaterialVertexInputs m) {}
+        )");
+        builder.material(R"(
+            buffer Foo { highp vec4 a[]; } foo;
+            void material(inout MaterialInputs m) { prepareMaterial(m); }
+        )");
+        EXPECT_FALSE(builder.build(*jobSystem).isValid());
+    }
+    {
+        MaterialBuilder builder;
+        builder.name("CrossStageSsboDefinitionMismatch");
+        builder.targetApi(MaterialBuilderBase::TargetApi::VULKAN);
+        builder.featureLevel(FeatureLevel::FEATURE_LEVEL_2);
+        builder.buffer("Foo", ShaderStageFlags::VERTEX | ShaderStageFlags::FRAGMENT);
+        builder.materialVertex(R"(
+            readonly buffer Foo { highp vec4 a[]; } foo;
+            void materialVertex(inout MaterialVertexInputs m) {}
+        )");
+        builder.material(R"(
+            readonly buffer Foo { highp float a[]; } foo;
+            void material(inout MaterialInputs m) { prepareMaterial(m); }
+        )");
+        EXPECT_FALSE(builder.build(*jobSystem).isValid());
+    }
+
+    // 3b. Shared vertex+fragment buffer missing explicit precision qualifiers (direct member or
+    // nested struct member) -> must fail even on Platform::DESKTOP!
+    {
+        MaterialBuilder builder;
+        builder.name("CrossStageSsboMissingDirectPrecision");
+        builder.platform(MaterialBuilderBase::Platform::DESKTOP);
+        builder.targetApi(MaterialBuilderBase::TargetApi::VULKAN);
+        builder.featureLevel(FeatureLevel::FEATURE_LEVEL_2);
+        builder.buffer("Foo", ShaderStageFlags::VERTEX | ShaderStageFlags::FRAGMENT);
+        builder.materialVertex(R"(
+            readonly buffer Foo { vec4 a[]; } foo;
+            void materialVertex(inout MaterialVertexInputs m) {}
+        )");
+        builder.material(R"(
+            readonly buffer Foo { vec4 a[]; } foo;
+            void material(inout MaterialInputs m) { prepareMaterial(m); }
+        )");
+        EXPECT_FALSE(builder.build(*jobSystem).isValid());
+    }
+    {
+        MaterialBuilder builder;
+        builder.name("CrossStageSsboMissingNestedStructPrecision");
+        builder.platform(MaterialBuilderBase::Platform::DESKTOP);
+        builder.targetApi(MaterialBuilderBase::TargetApi::VULKAN);
+        builder.featureLevel(FeatureLevel::FEATURE_LEVEL_2);
+        builder.buffer("Foo", ShaderStageFlags::VERTEX | ShaderStageFlags::FRAGMENT);
+        const char* const sharedWithoutPrecision = R"(
+            struct Item {
+                highp vec4 pos;
+                vec4 color;
+            };
+            readonly buffer Foo { Item items[]; } foo;
+        )";
+        builder.materialVertex((std::string(sharedWithoutPrecision) +
+                "void materialVertex(inout MaterialVertexInputs m) {}").c_str());
+        builder.material((std::string(sharedWithoutPrecision) +
+                "void material(inout MaterialInputs m) { prepareMaterial(m); }").c_str());
+        EXPECT_FALSE(builder.build(*jobSystem).isValid());
+    }
+
+    // 4. Explicit disallowed `layout(...)` qualifiers on or inside SSBO declarations -> must fail!
+    for (const char* const badBuffers : {
+            "layout(std430) buffer Foo { vec4 a[]; } foo;\nvoid compute() {}",
+            "layout(binding = 1) readonly buffer Foo { vec4 a[]; } foo;\nvoid compute() {}",
+            "buffer layout(std140) Foo { vec4 a[]; } foo;\nvoid compute() {}",
+            "layout(std430) buffer;\nbuffer Foo { vec4 a[]; } foo;\nvoid compute() {}",
+            "buffer Foo { layout(offset = 16) vec4 a[]; } foo;\nvoid compute() {}",
+            "layout(row_major, std430) buffer Foo { highp mat4 m; } foo;\nvoid compute() {}",
+            "layout(row_major, binding = 1) buffer Foo { highp mat4 m; } foo;\nvoid compute() {}",
+            "layout(row_major, std140) buffer;\nbuffer Foo { highp mat4 m; } foo;\nvoid compute() {}",
+            "buffer Foo { layout(row_major, offset = 16) highp mat4 m; } foo;\nvoid compute() {}",
+            "buffer Foo { layout() highp mat4 m; } foo;\nvoid compute() {}",
+    }) {
+        MaterialBuilder builder;
+        builder.name("ExplicitSsboLayoutQualifierRejected");
+        builder.materialDomain(MaterialBuilder::MaterialDomain::COMPUTE);
+        builder.targetApi(MaterialBuilderBase::TargetApi::VULKAN);
+        builder.featureLevel(FeatureLevel::FEATURE_LEVEL_2);
+        builder.buffer("Foo");
+        builder.material(badBuffers);
+        EXPECT_FALSE(builder.build(*jobSystem).isValid()) << badBuffers;
+    }
+
+    // 5. Matrix order qualifiers (`row_major` / `column_major`) are allowed on blocks, members,
+    // and standalone `buffer;` declarations while Filament still assigns bindings and `std430`.
+    for (const char* const goodBuffers : {
+            "layout(row_major) readonly buffer Foo { highp mat4 m; highp mat4x3 a; } foo;\n"
+            "void compute() { vec4 v = foo.m * vec4(1.0); }",
+            "readonly layout(column_major) buffer Foo { layout(row_major) highp mat3 r; "
+            "layout(column_major) highp mat4 c; } foo;\n"
+            "void compute() { vec3 v = foo.r * vec3(1.0); }",
+            "layout(row_major) buffer;\n"
+            "readonly buffer Foo { highp mat4 m; layout(column_major) highp mat4 c; } foo;\n"
+            "void compute() { vec4 v = foo.m * foo.c * vec4(1.0); }",
+    }) {
+        MaterialBuilder builder;
+        builder.name("SsboRowColumnMajorAllowed");
+        builder.materialDomain(MaterialBuilder::MaterialDomain::COMPUTE);
+        builder.targetApi(MaterialBuilderBase::TargetApi::VULKAN);
+        builder.featureLevel(FeatureLevel::FEATURE_LEVEL_2);
+        builder.buffer("Foo");
+        builder.material(goodBuffers);
+        EXPECT_TRUE(builder.build(*jobSystem).isValid()) << goodBuffers;
+    }
+
+    // 6. Mismatched block-level matrix order across vertex and fragment stages -> must fail!
+    {
+        MaterialBuilder builder;
+        builder.name("SsboRowMajorMismatch");
+        builder.targetApi(MaterialBuilderBase::TargetApi::VULKAN);
+        builder.featureLevel(FeatureLevel::FEATURE_LEVEL_2);
+        builder.buffer("Foo", ShaderStageFlags::VERTEX | ShaderStageFlags::FRAGMENT);
+        builder.materialVertex(R"(
+            layout(row_major) readonly buffer Foo { highp mat4 m; } foo;
+            void materialVertex(inout MaterialVertexInputs m) {}
+        )");
+        builder.material(R"(
+            readonly buffer Foo { highp mat4 m; } foo;
+            void material(inout MaterialInputs m) { prepareMaterial(m); }
+        )");
+        EXPECT_FALSE(builder.build(*jobSystem).isValid());
+    }
+}
+
+TEST_F(MaterialCompiler, SsboLimitsAndReservedBindings) {
+    auto buildCompute = [&](const char* name, FeatureLevel fl, size_t count,
+                                MaterialBuilderBase::TargetApi apis,
+                                bool setFeatureLevelAfterBuffers = false) {
+        MaterialBuilder builder;
+        builder.name(name);
+        builder.materialDomain(MaterialBuilder::MaterialDomain::COMPUTE);
+        builder.platform(MaterialBuilderBase::Platform::ALL);
+        builder.targetApi(apis);
+        builder.optimization(MaterialBuilderBase::Optimization::NONE);
+        if (!setFeatureLevelAfterBuffers) {
+            builder.featureLevel(fl);
+        }
+        std::string code;
+        for (size_t i = 0; i < count; ++i) {
+            std::string const bufName = "Buf" + std::to_string(i);
+            builder.buffer(bufName.c_str());
+            code += "buffer " + bufName + " { highp vec4 data[]; } b" + std::to_string(i) + ";\n";
+        }
+        if (setFeatureLevelAfterBuffers) {
+            builder.featureLevel(fl);
+        }
+        code += "void compute() {}\n";
+        builder.material(code.c_str());
+        return builder;
+    };
+
+    auto buildSurface = [&](const char* name, MaterialBuilder::MaterialDomain domain,
+                                FeatureLevel fl, size_t count,
+                                MaterialBuilderBase::TargetApi apis) {
+        MaterialBuilder builder;
+        builder.name(name);
+        builder.materialDomain(domain);
+        if (domain == MaterialBuilder::MaterialDomain::SURFACE) {
+            builder.shading(filament::Shading::UNLIT);
+        }
+        builder.platform(MaterialBuilderBase::Platform::ALL);
+        builder.targetApi(apis);
+        builder.optimization(MaterialBuilderBase::Optimization::NONE);
+        builder.featureLevel(fl);
+        std::string code;
+        for (size_t i = 0; i < count; ++i) {
+            std::string const bufName = "Buf" + std::to_string(i);
+            builder.buffer(bufName.c_str(), ShaderStageFlags::FRAGMENT);
+            code += "readonly buffer " + bufName + " { highp vec4 data[]; } b" +
+                    std::to_string(i) + ";\n";
+        }
+        if (domain == MaterialBuilder::MaterialDomain::POST_PROCESS) {
+            code += "void postProcess(inout PostProcessInputs p) { p.color = vec4(1.0); }\n";
+        } else {
+            code += "void material(inout MaterialInputs m) { prepareMaterial(m); }\n";
+        }
+        builder.material(code.c_str());
+        return builder;
+    };
+
+    constexpr size_t kFl2Total =
+            filament::backend::FEATURE_LEVEL_CAPS[+FeatureLevel::FEATURE_LEVEL_2].MAX_SSBO_COUNT;
+    constexpr size_t kFl3Total =
+            filament::backend::FEATURE_LEVEL_CAPS[+FeatureLevel::FEATURE_LEVEL_3].MAX_SSBO_COUNT;
+    constexpr size_t kReserved = filament::backend::RESERVED_SSBO_COUNT;
+    static_assert(kFl2Total == 4);
+    static_assert(kFl3Total == 30);
+    static_assert(kReserved == 2);
+
+    // Compute materials do not reserve Filament SSBO slots: 4 at FL2, 30 at FL3.
+    {
+        auto b = buildCompute("ComputeFl2Max", FeatureLevel::FEATURE_LEVEL_2, kFl2Total,
+                MaterialBuilderBase::TargetApi::VULKAN | MaterialBuilderBase::TargetApi::OPENGL);
+        MaterialBuilder::PropertyList allProperties{ false };
+        std::string const glsl = b.peek(ShaderStage::COMPUTE,
+                { ShaderModel::MOBILE, MaterialBuilder::TargetApi::OPENGL,
+                  MaterialBuilder::TargetLanguage::GLSL, FeatureLevel::FEATURE_LEVEL_2 },
+                allProperties);
+        EXPECT_NE(glsl.find("#define FILAMENT_BUFFER_LAYOUT_Buf0 layout(binding = 0, std430)"),
+                std::string::npos);
+        EXPECT_NE(glsl.find("#define FILAMENT_BUFFER_LAYOUT_Buf3 layout(binding = 3, std430)"),
+                std::string::npos);
+        EXPECT_TRUE(b.build(*jobSystem).isValid());
+    }
+    EXPECT_FALSE(buildCompute("ComputeFl2Over", FeatureLevel::FEATURE_LEVEL_2, kFl2Total + 1,
+            MaterialBuilderBase::TargetApi::VULKAN)
+                         .build(*jobSystem)
+                         .isValid());
+    EXPECT_TRUE(buildCompute("ComputeFl3Max", FeatureLevel::FEATURE_LEVEL_3, kFl3Total,
+            MaterialBuilderBase::TargetApi::ALL, /*setFeatureLevelAfterBuffers=*/true)
+                        .build(*jobSystem)
+                        .isValid());
+
+    // Surface and post-process materials reserve 2 SSBO slots for Filament (bindings 0 and 1 on GL):
+    // 2 user SSBOs at FL2, 28 at FL3.
+    {
+        MaterialBuilder builder;
+        builder.name("SurfaceFl2Max");
+        builder.shading(filament::Shading::UNLIT);
+        builder.platform(MaterialBuilderBase::Platform::MOBILE);
+        builder.targetApi(MaterialBuilderBase::TargetApi::OPENGL);
+        builder.optimization(MaterialBuilderBase::Optimization::NONE);
+        builder.featureLevel(FeatureLevel::FEATURE_LEVEL_2);
+        builder.buffer("Buf0", ShaderStageFlags::VERTEX | ShaderStageFlags::FRAGMENT);
+        builder.buffer("Buf1", ShaderStageFlags::FRAGMENT);
+        builder.materialVertex(R"(
+            readonly buffer Buf0 { highp vec4 data[]; } b0;
+            void materialVertex(inout MaterialVertexInputs m) {}
+        )");
+        builder.material(R"(
+            readonly buffer Buf0 { highp vec4 data[]; } b0;
+            readonly buffer Buf1 { highp vec4 data[]; } b1;
+            void material(inout MaterialInputs m) { prepareMaterial(m); }
+        )");
+        MaterialBuilder::PropertyList allProperties{ false };
+        std::string const vs = builder.peek(ShaderStage::VERTEX,
+                { ShaderModel::MOBILE, MaterialBuilder::TargetApi::OPENGL,
+                  MaterialBuilder::TargetLanguage::GLSL, FeatureLevel::FEATURE_LEVEL_2 },
+                allProperties);
+        std::string const fs = builder.peek(ShaderStage::FRAGMENT,
+                { ShaderModel::MOBILE, MaterialBuilder::TargetApi::OPENGL,
+                  MaterialBuilder::TargetLanguage::GLSL, FeatureLevel::FEATURE_LEVEL_2 },
+                allProperties);
+        EXPECT_NE(vs.find("#define FILAMENT_BUFFER_LAYOUT_Buf0 layout(binding = 2, std430)"),
+                std::string::npos);
+        EXPECT_NE(fs.find("#define FILAMENT_BUFFER_LAYOUT_Buf0 layout(binding = 2, std430)"),
+                std::string::npos);
+        EXPECT_NE(fs.find("#define FILAMENT_BUFFER_LAYOUT_Buf1 layout(binding = 3, std430)"),
+                std::string::npos);
+        EXPECT_TRUE(builder.build(*jobSystem).isValid());
+    }
+    EXPECT_FALSE(buildSurface("SurfaceFl2Over", MaterialBuilder::MaterialDomain::SURFACE,
+            FeatureLevel::FEATURE_LEVEL_2, kFl2Total - kReserved + 1,
+            MaterialBuilderBase::TargetApi::VULKAN)
+                         .build(*jobSystem)
+                         .isValid());
+    EXPECT_TRUE(buildSurface("SurfaceFl3Max", MaterialBuilder::MaterialDomain::SURFACE,
+            FeatureLevel::FEATURE_LEVEL_3, kFl3Total - kReserved,
+            MaterialBuilderBase::TargetApi::VULKAN)
+                        .build(*jobSystem)
+                        .isValid());
+    EXPECT_FALSE(buildSurface("SurfaceFl3Over", MaterialBuilder::MaterialDomain::SURFACE,
+            FeatureLevel::FEATURE_LEVEL_3, kFl3Total - kReserved + 1,
+            MaterialBuilderBase::TargetApi::VULKAN)
+                         .build(*jobSystem)
+                         .isValid());
+    EXPECT_TRUE(buildSurface("PostProcessFl2Max", MaterialBuilder::MaterialDomain::POST_PROCESS,
+            FeatureLevel::FEATURE_LEVEL_2, kFl2Total - kReserved,
+            MaterialBuilderBase::TargetApi::VULKAN)
+                        .build(*jobSystem)
+                        .isValid());
+    EXPECT_FALSE(buildSurface("PostProcessFl2Over", MaterialBuilder::MaterialDomain::POST_PROCESS,
+            FeatureLevel::FEATURE_LEVEL_2, kFl2Total - kReserved + 1,
+            MaterialBuilderBase::TargetApi::VULKAN)
+                         .build(*jobSystem)
+                         .isValid());
 }
 
 int main(int argc, char** argv) {

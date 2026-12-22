@@ -166,6 +166,9 @@ static void collectDescriptorsForSet(DescriptorSetBindingPoints set,
             case DescriptorSetBindingPoints::PER_RENDERABLE:
                 return descriptor_sets::getPerRenderableLayout();
             case DescriptorSetBindingPoints::PER_MATERIAL:
+                if (!material.descriptorSetLayout.descriptors.empty()) {
+                    return material.descriptorSetLayout;
+                }
                 return getPerMaterialDescriptorSet(config.materialInfo->sib);
             default:
                 return DescriptorSetLayout {};
@@ -191,8 +194,15 @@ static void collectDescriptorsForSet(DescriptorSetBindingPoints set,
             SamplerInterfaceBlock::filterSamplerList(std::move(samplerList), descriptorSetLayout);
 
     // helper to get the name of a descriptor for this set, given a binding.
-    auto getDescriptorName = [set, &descriptorSetSamplerList](descriptor_binding_t binding) {
+    auto getDescriptorName = [set, &material, &descriptorSetSamplerList](
+            descriptor_binding_t binding) {
         if (set == DescriptorSetBindingPoints::PER_MATERIAL) {
+            auto bindingPos = std::find_if(material.descriptorBindings.begin(),
+                    material.descriptorBindings.end(),
+                    [&](const auto& entry) { return entry.binding == binding; });
+            if (bindingPos != material.descriptorBindings.end()) {
+                return bindingPos->name;
+            }
             auto pos = std::find_if(descriptorSetSamplerList.begin(), descriptorSetSamplerList.end(),
                     [&](const auto& entry) { return entry.binding == binding; });
             if (pos == descriptorSetSamplerList.end()) {
@@ -510,11 +520,45 @@ void GLSLPostProcessor::spirvToMsl(const SpirvBlob* spirv, std::string* outMsl,
                     break;
                 case DescriptorType::UNIFORM_BUFFER:
                 case DescriptorType::SHADER_STORAGE_BUFFER: {
-                    std::string lowercasedName = name.c_str();
-                    assert_invariant(!lowercasedName.empty());
-                    lowercasedName[0] = std::tolower(lowercasedName[0]);
-                    argBufferBuilder
-                            .buffer(info.binding * 2 + 0, name.c_str(), lowercasedName);
+                    std::string typeName = name.c_str();
+                    std::string instanceName = name.c_str();
+                    assert_invariant(!typeName.empty());
+                    if (info.type == DescriptorType::SHADER_STORAGE_BUFFER) {
+                        typeName += "_ssbo";
+                    } else {
+                        typeName[0] = std::toupper(static_cast<unsigned char>(typeName[0]));
+                    }
+                    instanceName[0] = std::tolower(static_cast<unsigned char>(instanceName[0]));
+                    bool isReadOnly = any(info.flags & DescriptorFlags::READ_ONLY);
+                    const auto& resourceList = (info.type == DescriptorType::SHADER_STORAGE_BUFFER)
+                            ? resources.storage_buffers
+                            : resources.uniform_buffers;
+                    for (const auto& res : resourceList) {
+                        if (mslCompiler.get_decoration(res.id, spv::DecorationDescriptorSet) == setIndex &&
+                                mslCompiler.get_decoration(res.id, spv::DecorationBinding) == info.binding) {
+                            if (!res.name.empty()) {
+                                typeName = res.name;
+                            }
+                            const std::string& varName = mslCompiler.get_name(res.id);
+                            if (!varName.empty()) {
+                                instanceName = varName;
+                            } else if (info.type == DescriptorType::SHADER_STORAGE_BUFFER) {
+                                instanceName = "m_" + std::to_string(res.id);
+                            }
+                            if (info.type == DescriptorType::SHADER_STORAGE_BUFFER &&
+                                    mslCompiler.get_buffer_block_flags(res.id).get(spv::DecorationNonWritable)) {
+                                isReadOnly = true;
+                            }
+                            break;
+                        }
+                    }
+                    auto addressSpace = MetalArgumentBuffer::AddressSpace::CONSTANT;
+                    if (info.type == DescriptorType::SHADER_STORAGE_BUFFER) {
+                        addressSpace = isReadOnly
+                                ? MetalArgumentBuffer::AddressSpace::CONST_DEVICE
+                                : MetalArgumentBuffer::AddressSpace::DEVICE;
+                    }
+                    argBufferBuilder.buffer(info.binding * 2 + 0, typeName, instanceName, addressSpace);
                     if (any(info.flags & DescriptorFlags::DYNAMIC_OFFSET)) {
                         // Note: this requires that the sets and descriptors are sorted (at least
                         // the uniforms).

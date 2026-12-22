@@ -390,6 +390,22 @@ bool FMaterial::isSampler(const char* name) const noexcept {
     return mDefinition.samplerInterfaceBlock.hasSampler(name);
 }
 
+template<typename Predicate>
+Program::Descriptor const* FMaterial::findPerMaterialDescriptor(
+        std::string_view const name, Predicate&& pred) const noexcept {
+    auto const& descriptors =
+            mDefinition.programDescriptorBindings[+DescriptorSetBindingPoints::PER_MATERIAL];
+    auto const pos = std::find_if(descriptors.begin(), descriptors.end(),
+            [&](auto const& entry) { return entry.name == name && pred(entry.type); });
+    return pos != descriptors.end() ? pos : nullptr;
+}
+
+bool FMaterial::isStorageBuffer(std::string_view const name) const noexcept {
+    return findPerMaterialDescriptor(name, [](DescriptorType const type) {
+        return type == DescriptorType::SHADER_STORAGE_BUFFER;
+    }) != nullptr;
+}
+
 BufferInterfaceBlock::FieldInfo const* FMaterial::reflect(
         std::string_view const name) const noexcept {
     return mDefinition.uniformInterfaceBlock.getFieldInfo(name);
@@ -559,6 +575,16 @@ FixedCapacityVector<Program::SpecializationConstant> FMaterial::processSpecializ
 descriptor_binding_t FMaterial::getSamplerBinding(
         std::string_view const& name) const {
     return mDefinition.samplerInterfaceBlock.getSamplerInfo(name)->binding;
+}
+
+descriptor_binding_t FMaterial::getBufferBinding(std::string_view const name) const {
+    auto const* desc = findPerMaterialDescriptor(
+            name, [](DescriptorType const type) {
+                return type == DescriptorType::SHADER_STORAGE_BUFFER;
+            });
+    FILAMENT_CHECK_PRECONDITION(desc != nullptr)
+            << "Shader storage buffer parameter " << name << " does not exist.";
+    return desc->binding;
 }
 
 const char* FMaterial::getParameterTransformName(std::string_view samplerName) const noexcept {

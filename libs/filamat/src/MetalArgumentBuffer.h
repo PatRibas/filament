@@ -28,6 +28,11 @@ namespace filamat {
 
 class MetalArgumentBuffer {
 public:
+    enum class AddressSpace : uint8_t {
+        CONSTANT,
+        DEVICE,
+        CONST_DEVICE,
+    };
 
     class Builder {
     public:
@@ -63,8 +68,10 @@ public:
          * @param index the [[id(n)]] index of the buffer argument
          * @param type the type of data the buffer points to
          * @param name the name of the buffer argument
+         * @param addressSpace the Metal address space of the buffer pointer
          */
-        Builder& buffer(size_t index, const std::string& type, const std::string& name) noexcept;
+        Builder& buffer(size_t index, const std::string& type, const std::string& name,
+                AddressSpace addressSpace = AddressSpace::CONSTANT) noexcept;
 
         MetalArgumentBuffer* build();
 
@@ -94,6 +101,7 @@ public:
             std::string name;
             size_t index;
             std::string type;
+            AddressSpace addressSpace;
 
             std::ostream& write(std::ostream& os) const;
         };

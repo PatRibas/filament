@@ -17,6 +17,7 @@
 #include "ShaderGenerator.h"
 
 #include "CodeGenerator.h"
+#include "ShaderBufferParser.h"
 #include "SibGenerator.h"
 #include "UibGenerator.h"
 
@@ -36,6 +37,9 @@
 
 #include <algorithm>
 #include <iterator>
+#include <optional>
+#include <string_view>
+#include <vector>
 
 namespace filamat {
 
@@ -287,8 +291,36 @@ void ShaderGenerator::generatePostProcessMaterialVariantDefines(io::sstream& out
     }
 }
 
+bool ShaderGenerator::extractBuffers(std::string_view src,
+        ShaderStageFlags const stage,
+        MaterialBuilder::PreprocessorDefineList const& defines,
+        MaterialBuilder::BufferList& inOutBuffers) noexcept {
+    std::vector<ShaderBufferDeclaration> entries;
+    entries.reserve(inOutBuffers.size());
+    for (auto& buf : inOutBuffers) {
+        entries.push_back({
+            .name = buf.name,
+            .stages = buf.stages,
+            .foundStages = buf.foundStages,
+            .normalizedBody = std::move(buf.normalizedBody),
+            .missingPrecision = std::move(buf.missingPrecision),
+            .qualifiers = buf.qualifiers,
+        });
+    }
+    bool const ok = extractShaderBuffers(src, stage, defines, entries);
+    for (size_t i = 0; i < inOutBuffers.size(); ++i) {
+        inOutBuffers[i].foundStages = entries[i].foundStages;
+        inOutBuffers[i].normalizedBody = std::move(entries[i].normalizedBody);
+        inOutBuffers[i].missingPrecision = std::move(entries[i].missingPrecision);
+        inOutBuffers[i].qualifiers = entries[i].qualifiers;
+    }
+    return ok;
+}
+
 void ShaderGenerator::appendShader(io::sstream& ss,
-        const CString& shader, size_t const lineOffset) noexcept {
+        const CString& shader, size_t const lineOffset,
+        MaterialInfo::BufferContainer const& buffers,
+        MaterialBuilder::PreprocessorDefineList const* const defines) noexcept {
 
     auto countLines = [](const char* s) -> size_t {
         size_t lines = 0;
@@ -300,15 +332,28 @@ void ShaderGenerator::appendShader(io::sstream& ss,
     };
 
     if (!shader.empty()) {
+        std::string_view const shaderView{ shader.data(), shader.size() };
+        std::vector<std::string_view> declaredNames;
+        declaredNames.reserve(buffers.size());
+        for (auto const& buf : buffers) {
+            declaredNames.emplace_back(buf.name.data(), buf.name.size());
+        }
+        std::optional<std::string> const rewritten = rewriteShaderBufferDeclarations(
+                shaderView, { declaredNames.data(), declaredNames.size() }, defines);
+        const char* const effectiveShader =
+                rewritten.has_value() ? rewritten->c_str() : shader.c_str();
+        size_t const effectiveSize =
+                rewritten.has_value() ? rewritten->size() : shader.size();
+
         size_t lines = countLines(ss.c_str());
         ss << "#line " << lineOffset + 1 << '\n';
-        ss << shader.c_str();
-        if (shader[shader.size() - 1] != '\n') {
+        ss << effectiveShader;
+        if (effectiveSize > 0 && effectiveShader[effectiveSize - 1] != '\n') {
             ss << "\n";
             lines++;
         }
         // + 2 to account for the #line directives we just added
-        ss << "#line " << lines + countLines(shader.c_str()) + 2 << "\n";
+        ss << "#line " << lines + countLines(effectiveShader) + 2 << "\n";
     }
 }
 
@@ -523,6 +568,11 @@ std::string ShaderGenerator::createSurfaceVertexProgram(ShaderModel const shader
             +PerMaterialBindingPoints::MATERIAL_PARAMS,
             material.uib);
 
+    if (!mIsMaterialVertexShaderEmpty) {
+        cg.generateBuffers(vs, DescriptorSetBindingPoints::PER_MATERIAL,
+                material.buffers, ShaderStage::VERTEX);
+    }
+
     CodeGenerator::generateSeparator(vs);
 
     cg.generateCommonSamplers(vs, DescriptorSetBindingPoints::PER_MATERIAL, material.sib);
@@ -533,7 +583,7 @@ std::string ShaderGenerator::createSurfaceVertexProgram(ShaderModel const shader
     CodeGenerator::generateSurfaceMaterial(vs, ShaderStage::VERTEX);
 
     // main entry point
-    appendShader(vs, mMaterialVertexCode, mMaterialVertexLineOffset);
+    appendShader(vs, mMaterialVertexCode, mMaterialVertexLineOffset, material.buffers, &mDefines);
     CodeGenerator::generateSurfaceMain(vs, ShaderStage::VERTEX);
 
     CodeGenerator::generateCommonEpilog(vs);
@@ -657,6 +707,9 @@ std::string ShaderGenerator::createSurfaceFragmentProgram(ShaderModel const shad
             +PerMaterialBindingPoints::MATERIAL_PARAMS,
             material.uib);
 
+    cg.generateBuffers(fs, DescriptorSetBindingPoints::PER_MATERIAL,
+            material.buffers, ShaderStage::FRAGMENT);
+
     if (!filament::Variant::isValidDepthVariant(variant)) {
         if (!mOutputs.empty()) {
             CodeGenerator::generateValueDefine(fs, "HAS_CUSTOM_OUTPUT", 1u);
@@ -709,13 +762,14 @@ std::string ShaderGenerator::createSurfaceFragmentProgram(ShaderModel const shad
                      material.blendingMode == BlendingMode::TRANSPARENT ||
                      material.blendingMode == BlendingMode::FADE)
              && material.hasTransparentShadow)) {
-            appendShader(fs, mMaterialFragmentCode, mMaterialLineOffset);
+            appendShader(fs, mMaterialFragmentCode, mMaterialLineOffset,
+                    material.buffers, &mDefines);
         }
         // These variants are special and are treated as DEPTH variants. Filament will never
         // request that variant for the color pass.
         CodeGenerator::generateSurfaceDepthMain(fs, ShaderStage::FRAGMENT);
     } else {
-        appendShader(fs, mMaterialFragmentCode, mMaterialLineOffset);
+        appendShader(fs, mMaterialFragmentCode, mMaterialLineOffset, material.buffers, &mDefines);
         if (material.isLit) {
             if (filament::Variant::isSSRVariant(variant)) {
                 CodeGenerator::generateSurfaceReflections(fs, ShaderStage::FRAGMENT);
@@ -768,14 +822,15 @@ std::string ShaderGenerator::createSurfaceComputeProgram(ShaderModel const shade
     cg.generateCommonSamplers(s, DescriptorSetBindingPoints::PER_MATERIAL, material.sib);
 
     // generate SSBO
-    cg.generateBuffers(s, material.buffers);
+    cg.generateBuffers(s, DescriptorSetBindingPoints::PER_MATERIAL, material.buffers,
+            ShaderStage::COMPUTE);
 
     // TODO: generate images
 
     CodeGenerator::generateSurfaceCommon(s, ShaderStage::COMPUTE);
     CodeGenerator::generateSurfaceGetters(s, ShaderStage::COMPUTE);
 
-    appendShader(s, mMaterialFragmentCode, mMaterialLineOffset);
+    appendShader(s, mMaterialFragmentCode, mMaterialLineOffset, material.buffers, &mDefines);
 
     CodeGenerator::generateSurfaceMain(s, ShaderStage::COMPUTE);
 
@@ -821,12 +876,17 @@ std::string ShaderGenerator::createPostProcessVertexProgram(ShaderModel const sm
             +PerMaterialBindingPoints::MATERIAL_PARAMS,
             material.uib);
 
+    if (!mIsMaterialVertexShaderEmpty) {
+        cg.generateBuffers(vs, DescriptorSetBindingPoints::PER_MATERIAL,
+                material.buffers, ShaderStage::VERTEX);
+    }
+
     cg.generateCommonSamplers(vs, DescriptorSetBindingPoints::PER_MATERIAL, material.sib);
 
     CodeGenerator::generatePostProcessCommon(vs, ShaderStage::VERTEX);
     CodeGenerator::generatePostProcessGetters(vs, ShaderStage::VERTEX);
 
-    appendShader(vs, mMaterialVertexCode, mMaterialVertexLineOffset);
+    appendShader(vs, mMaterialVertexCode, mMaterialVertexLineOffset, material.buffers, &mDefines);
 
     CodeGenerator::generatePostProcessMain(vs, ShaderStage::VERTEX);
 
@@ -869,6 +929,9 @@ std::string ShaderGenerator::createPostProcessFragmentProgram(ShaderModel const 
             +PerMaterialBindingPoints::MATERIAL_PARAMS,
             material.uib);
 
+    cg.generateBuffers(fs, DescriptorSetBindingPoints::PER_MATERIAL,
+            material.buffers, ShaderStage::FRAGMENT);
+
     cg.generateCommonSamplers(fs, DescriptorSetBindingPoints::PER_MATERIAL, material.sib);
 
     // Subpasses are not yet in WebGPU, https://github.com/gpuweb/gpuweb/issues/435
@@ -894,7 +957,7 @@ std::string ShaderGenerator::createPostProcessFragmentProgram(ShaderModel const 
 
     CodeGenerator::generatePostProcessInputs(fs, ShaderStage::FRAGMENT);
 
-    appendShader(fs, mMaterialFragmentCode, mMaterialLineOffset);
+    appendShader(fs, mMaterialFragmentCode, mMaterialLineOffset, material.buffers, &mDefines);
 
     CodeGenerator::generatePostProcessMain(fs, ShaderStage::FRAGMENT);
     CodeGenerator::generateCommonEpilog(fs);

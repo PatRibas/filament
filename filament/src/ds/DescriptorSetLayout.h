@@ -59,7 +59,7 @@ public:
 
     bool isValid(backend::descriptor_binding_t const binding) const noexcept {
         return binding < utils::bitset64::BIT_COUNT &&
-                (mSamplers[binding] || mUniformBuffers[binding]);
+                (mSamplers[binding] || mUniformBuffers[binding] || mStorageBuffers[binding]);
     }
 
     bool isSampler(backend::descriptor_binding_t const binding) const noexcept {
@@ -67,7 +67,7 @@ public:
     }
 
     utils::bitset64 getValidDescriptors() const noexcept {
-        return mSamplers | mUniformBuffers;
+        return mSamplers | mUniformBuffers | mStorageBuffers;
     }
 
     utils::bitset64 getSamplerDescriptors() const noexcept {
@@ -91,6 +91,7 @@ private:
     backend::DescriptorSetLayoutHandle mDescriptorSetLayoutHandle;
     utils::bitset64 mSamplers;
     utils::bitset64 mUniformBuffers;
+    utils::bitset64 mStorageBuffers;
     uint8_t mMaxDescriptorBinding = 0;
     utils::FixedCapacityVector<backend::DescriptorType> mDescriptorTypes;
 };

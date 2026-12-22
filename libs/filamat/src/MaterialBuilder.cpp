@@ -72,7 +72,9 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <tuple>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -356,9 +358,38 @@ template MaterialBuilder& MaterialBuilder::constant<float>(
 template MaterialBuilder& MaterialBuilder::constant<bool>(
         const char* name, ConstantType type, bool defaultValue);
 
-MaterialBuilder& MaterialBuilder::buffer(BufferInterfaceBlock bib) {
+bool MaterialBuilder::isValidGlslIdentifier(std::string_view const name) noexcept {
+    if (name.empty()) {
+        return false;
+    }
+    unsigned char const first = static_cast<unsigned char>(name.front());
+    if (!std::isalpha(first) && first != '_') {
+        return false;
+    }
+    for (char const c : name) {
+        unsigned char const uch = static_cast<unsigned char>(c);
+        if (!std::isalnum(uch) && uch != '_') {
+            return false;
+        }
+    }
+    return true;
+}
+
+MaterialBuilder& MaterialBuilder::buffer(
+        const char* name, std::optional<ShaderStageFlags> const stages) {
+    FILAMENT_CHECK_PRECONDITION(name && isValidGlslIdentifier(name))
+            << "Shader storage buffer name must be a non-empty GLSL identifier.";
+    FILAMENT_CHECK_PRECONDITION(!stages.has_value() || stages.value() != ShaderStageFlags::NONE)
+            << "Shader storage buffer stages must not be empty.";
+    for (auto const& existing : mBuffers) {
+        FILAMENT_CHECK_PRECONDITION(existing.name != name)
+                << "Duplicate shader storage buffer name \"" << name << "\".";
+    }
     FILAMENT_CHECK_POSTCONDITION(mBuffers.size() < MAX_BUFFERS_COUNT) << "Too many buffers";
-    mBuffers.emplace_back(std::make_unique<BufferInterfaceBlock>(std::move(bib)));
+    mBuffers.push_back({
+        .name = CString(name),
+        .declaredStages = stages,
+    });
     return *this;
 }
 
@@ -647,18 +678,132 @@ bool MaterialBuilder::hasSamplerType(SamplerType const samplerType) const noexce
     return false;
 }
 
+static const char* to_string(backend::ShaderStageFlags const stageFlags) noexcept {
+    using backend::ShaderStageFlags;
+    switch (uint8_t(stageFlags)) {
+        case uint8_t(ShaderStageFlags::NONE):     return "{ }";
+        case uint8_t(ShaderStageFlags::VERTEX):   return "{ vertex }";
+        case uint8_t(ShaderStageFlags::FRAGMENT): return "{ fragment }";
+        case uint8_t(ShaderStageFlags::COMPUTE):  return "{ compute }";
+        case uint8_t(ShaderStageFlags::VERTEX | ShaderStageFlags::FRAGMENT):
+            return "{ vertex | fragment }";
+        case uint8_t(ShaderStageFlags::VERTEX | ShaderStageFlags::COMPUTE):
+            return "{ vertex | compute }";
+        case uint8_t(ShaderStageFlags::FRAGMENT | ShaderStageFlags::COMPUTE):
+            return "{ fragment | compute }";
+        case uint8_t(ShaderStageFlags::ALL_SHADER_STAGE_FLAGS):
+            return "{ vertex | fragment | compute }";
+    }
+    return "{ }";
+}
+
+static bool validateResourceStages(bool const isComputeMaterial, char const* const kind,
+        char const* const name, std::optional<backend::ShaderStageFlags> const declaredStages,
+        backend::ShaderStageFlags& outStages) noexcept {
+    using backend::ShaderStageFlags;
+    if (isComputeMaterial) {
+        outStages = declaredStages.value_or(ShaderStageFlags::COMPUTE);
+        if (outStages != ShaderStageFlags::COMPUTE) {
+            LOG(ERROR) << "Error: " << kind << " \"" << name
+                       << "\" in a compute material can only target the 'compute' stage.";
+            return false;
+        }
+        return true;
+    }
+    if (!declaredStages.has_value() || declaredStages.value() == ShaderStageFlags::NONE) {
+        LOG(ERROR) << "Error: " << kind << " \"" << name
+                   << "\" in a surface or post-process material must explicitly declare "
+                      "'stages' (e.g. [ vertex ], [ fragment ], or [ vertex, fragment ]).";
+        return false;
+    }
+    if (any(declaredStages.value() & ShaderStageFlags::COMPUTE)) {
+        LOG(ERROR) << "Error: " << kind << " \"" << name
+                   << "\" in a surface or post-process material cannot target the "
+                      "'compute' stage.";
+        return false;
+    }
+    outStages = declaredStages.value();
+    return true;
+}
+
 void MaterialBuilder::prepareToBuild(MaterialInfo& info) noexcept {
+    using namespace backend;
+
     prepare(mEnableFramebufferFetch, mFeatureLevel);
 
     const bool hasEmptyVertexCode = mMaterialVertexCode.getCode().empty();
     const bool isPostProcessMaterial = mMaterialDomain == MaterialDomain::POST_PROCESS;
+    const bool isComputeMaterial = mMaterialDomain == MaterialDomain::COMPUTE;
     // TODO: Currently, for surface materials, we rely on the presence of a custom vertex shader to
     // infer the default shader stages. We could do better by analyzing the AST of the vertex shader
     // to see if the sampler is actually used.
     const ShaderStageFlags defaultShaderStages =
-            isPostProcessMaterial || hasEmptyVertexCode
-                    ? (ShaderStageFlags::FRAGMENT)
-                    : (ShaderStageFlags::FRAGMENT | ShaderStageFlags::VERTEX);
+            isComputeMaterial
+                    ? ShaderStageFlags::COMPUTE
+                    : (isPostProcessMaterial || hasEmptyVertexCode
+                              ? ShaderStageFlags::FRAGMENT
+                              : (ShaderStageFlags::FRAGMENT | ShaderStageFlags::VERTEX));
+
+    mResourceValidationFailed = false;
+    std::unordered_set<std::string_view> seenParamNames;
+    seenParamNames.reserve(mParameters.size() + mSubpassCount + mBuffers.size());
+    for (auto const& param : mParameters) {
+        seenParamNames.emplace(param.name.data(), param.name.size());
+    }
+    for (size_t i = 0; i < mSubpassCount; ++i) {
+        seenParamNames.emplace(mSubpasses[i].name.data(), mSubpasses[i].name.size());
+    }
+
+    for (auto& buf : mBuffers) {
+        buf.foundStages = ShaderStageFlags::NONE;
+        buf.normalizedBody.clear();
+        buf.missingPrecision.clear();
+        buf.qualifiers = 0;
+
+        if (!seenParamNames.emplace(buf.name.data(), buf.name.size()).second) {
+            LOG(ERROR) << "Error: storage buffer \"" << buf.name.c_str()
+                       << "\" collides with another parameter on this material.";
+            mResourceValidationFailed = true;
+            break;
+        }
+        if (!validateResourceStages(isComputeMaterial, "storage buffer", buf.name.c_str(),
+                    buf.declaredStages, buf.stages)) {
+            mResourceValidationFailed = true;
+            break;
+        }
+    }
+
+    auto const& vertCode = mMaterialVertexCode.getCode();
+    auto const& fragCode = mMaterialFragmentCode.getCode();
+    if (!mResourceValidationFailed) {
+        if (isComputeMaterial) {
+            mResourceValidationFailed = !ShaderGenerator::extractBuffers(
+                    { fragCode.data(), fragCode.size() }, ShaderStageFlags::COMPUTE, mDefines,
+                    mBuffers);
+        } else {
+            if (!hasEmptyVertexCode) {
+                mResourceValidationFailed = !ShaderGenerator::extractBuffers(
+                        { vertCode.data(), vertCode.size() }, ShaderStageFlags::VERTEX, mDefines,
+                        mBuffers);
+            }
+            if (!mResourceValidationFailed && !fragCode.empty()) {
+                mResourceValidationFailed = !ShaderGenerator::extractBuffers(
+                        { fragCode.data(), fragCode.size() }, ShaderStageFlags::FRAGMENT, mDefines,
+                        mBuffers);
+            }
+        }
+    }
+    if (!mResourceValidationFailed) {
+        for (auto const& buf : mBuffers) {
+            if (buf.foundStages != buf.stages) {
+                LOG(ERROR) << "Error: storage buffer \"" << buf.name.c_str()
+                           << "\" is declared for stages " << to_string(buf.stages)
+                           << " but defined in " << to_string(buf.foundStages) << ".";
+                mResourceValidationFailed = true;
+                break;
+            }
+        }
+    }
 
     // Build the per-material sampler block and uniform block.
     SamplerInterfaceBlock::Builder sbb;
@@ -699,7 +844,14 @@ void MaterialBuilder::prepareToBuild(MaterialInfo& info) noexcept {
     }
 
     for (auto const& buffer : mBuffers) {
-        info.buffers.emplace_back(buffer.get());
+        FILAMENT_CHECK_PRECONDITION(binding < MAX_DESCRIPTOR_COUNT)
+                << "Too many descriptors in PER_MATERIAL set.";
+        info.buffers.emplace_back(MaterialInfo::Buffer{
+            .name = buffer.name,
+            .binding = descriptor_binding_t(binding++),
+            .qualifiers = buffer.qualifiers,
+            .stages = buffer.stages,
+        });
     }
 
     if (mSpecularAntiAliasing) {
@@ -725,16 +877,18 @@ void MaterialBuilder::prepareToBuild(MaterialInfo& info) noexcept {
     info.sib = sbb.name("MaterialParams").build();
     info.uib = ibb.name("MaterialParams").build();
 
-    using namespace backend;
     info.descriptorSetLayout.descriptors =
             FixedCapacityVector<DescriptorSetLayoutDescriptor>::with_capacity(
-                    1 + info.sib.getSize());
+                    1 + info.sib.getSize() + info.buffers.size());
     info.descriptorBindings = Program::DescriptorBindingsInfo::with_capacity(
             info.descriptorSetLayout.descriptors.capacity());
 
+    ShaderStageFlags const uboStages = isComputeMaterial
+            ? ShaderStageFlags::COMPUTE
+            : (ShaderStageFlags::VERTEX | ShaderStageFlags::FRAGMENT);
     info.descriptorSetLayout.descriptors.push_back({
         .type = DescriptorType::UNIFORM_BUFFER,
-        .stageFlags = ShaderStageFlags::VERTEX | ShaderStageFlags::FRAGMENT,
+        .stageFlags = uboStages,
         .binding = +PerMaterialBindingPoints::MATERIAL_PARAMS,
         .flags = DescriptorFlags::DYNAMIC_OFFSET,
     });
@@ -754,6 +908,26 @@ void MaterialBuilder::prepareToBuild(MaterialInfo& info) noexcept {
             .flags = sampler.filterable ? DescriptorFlags::NONE : DescriptorFlags::UNFILTERABLE,
         });
         info.descriptorBindings.push_back({ sampler.uniformName, descriptorType, sampler.binding });
+    }
+    for (auto const& buffer : info.buffers) {
+        DescriptorFlags flags = DescriptorFlags::NONE;
+        if (buffer.qualifiers & uint8_t(BufferInterfaceBlock::Qualifier::READONLY)) {
+            flags |= DescriptorFlags::READ_ONLY;
+        }
+        if (buffer.qualifiers & uint8_t(BufferInterfaceBlock::Qualifier::WRITEONLY)) {
+            flags |= DescriptorFlags::WRITE_ONLY;
+        }
+        info.descriptorSetLayout.descriptors.push_back({
+            .type = DescriptorType::SHADER_STORAGE_BUFFER,
+            .stageFlags = buffer.stages,
+            .binding = buffer.binding,
+            .flags = flags,
+        });
+        info.descriptorBindings.push_back({
+            buffer.name,
+            DescriptorType::SHADER_STORAGE_BUFFER,
+            buffer.binding,
+        });
     }
 
     info.isLit = isLit();
@@ -1511,16 +1685,6 @@ error:
 }
 
 using namespace backend;
-static const char* to_string(ShaderStageFlags const stageFlags) noexcept {
-    switch (stageFlags) {
-        case ShaderStageFlags::NONE:                    return "{ }";
-        case ShaderStageFlags::VERTEX:                  return "{ vertex }";
-        case ShaderStageFlags::FRAGMENT:                return "{ fragment }";
-        case ShaderStageFlags::COMPUTE:                 return "{ compute }";
-        case ShaderStageFlags::ALL_SHADER_STAGE_FLAGS:  return "{ vertex | fragment | COMPUTE }";
-    }
-    return nullptr;
-}
 
 bool MaterialBuilder::checkMaterialLevelFeatures(MaterialInfo const& info) const noexcept {
 
@@ -1594,6 +1758,34 @@ bool MaterialBuilder::checkMaterialLevelFeatures(MaterialInfo const& info) const
         }
         return true;
     };
+
+    if (mResourceValidationFailed) {
+        return false;
+    }
+
+    if (!info.buffers.empty()) {
+        if (info.featureLevel < FeatureLevel::FEATURE_LEVEL_2) {
+            LOG(ERROR) << "Error: material \"" << mMaterialName.c_str()
+                   << "\" has feature level " << +info.featureLevel
+                   << " and uses shader storage buffers, which require feature level 2 or higher.";
+            return false;
+        }
+        // Reserve SSBO slots for Filament's own use on non-compute materials (matching samplers
+        // above); compute materials only bind COMPUTE_DESCRIPTOR_SET and own all slots.
+        size_t const ssboUsedByFilamentCount =
+                (mMaterialDomain != MaterialDomain::COMPUTE) ? RESERVED_SSBO_COUNT : 0;
+        size_t const maxSsboCount = FEATURE_LEVEL_CAPS[+info.featureLevel].MAX_SSBO_COUNT;
+        size_t const maxUserSsboCount = maxSsboCount - ssboUsedByFilamentCount;
+        if (info.buffers.size() > maxUserSsboCount) {
+            LOG(ERROR) << "Error: material \"" << mMaterialName.c_str()
+                   << "\" has feature level " << +info.featureLevel
+                   << " and uses " << info.buffers.size()
+                   << " shader storage buffers, exceeding the limit of " << maxUserSsboCount
+                   << " (" << maxSsboCount << " total, " << ssboUsedByFilamentCount
+                   << " reserved for Filament).";
+            return false;
+        }
+    }
 
     switch (info.featureLevel) {
         case FeatureLevel::FEATURE_LEVEL_0:

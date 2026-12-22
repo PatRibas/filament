@@ -26,6 +26,7 @@
 #include <backend/DriverEnums.h>
 #include <backend/Program.h>
 
+#include <utils/CString.h>
 #include <utils/compiler.h>
 #include <utils/FixedCapacityVector.h>
 
@@ -74,7 +75,14 @@ struct UTILS_PUBLIC MaterialInfo {
     filament::backend::StereoscopicType stereoscopicType;
     filament::math::uint3 groupSize;
 
-    using BufferContainer = utils::FixedCapacityVector<filament::BufferInterfaceBlock const*>;
+    struct Buffer {
+        utils::CString name;
+        filament::backend::descriptor_binding_t binding;
+        uint8_t qualifiers = 0;
+        filament::backend::ShaderStageFlags stages = filament::backend::ShaderStageFlags::NONE;
+    };
+
+    using BufferContainer = utils::FixedCapacityVector<Buffer>;
     BufferContainer buffers{ BufferContainer::with_capacity(filament::backend::MAX_SSBO_COUNT) };
     filament::backend::DescriptorSetLayout descriptorSetLayout;
     filament::backend::Program::DescriptorBindingsInfo descriptorBindings;
