@@ -18,20 +18,23 @@
 
 #include "PlatformRunner.h"
 
+#include <backend/Platform.h>
+#include <glslang/Public/ShaderLang.h>
 #include <private/backend/CommandBufferQueue.h>
 #include <private/backend/DriverApi.h>
 #include <private/backend/PlatformFactory.h>
-
-#include <backend/Platform.h>
 
 using namespace filament;
 using namespace filament::backend;
 
 int main(int argc, char* argv[]) {
-    auto backend = (Backend)test::parseArgumentsForBackend(argc, argv);
-    ComputeTest::init(backend);
     ::testing::InitGoogleTest(&argc, argv);
-    return RUN_ALL_TESTS();
+    auto backend = static_cast<Backend>(test::parseArguments(argc, argv).backend);
+    ComputeTest::init(backend);
+    glslang::InitializeProcess();
+    int const result = RUN_ALL_TESTS();
+    glslang::FinalizeProcess();
+    return result;
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -56,12 +59,17 @@ void ComputeTest::SetUp() {
     Test::SetUp();
 
     auto backend = sBackend;
-    Platform* platform = PlatformFactory::create(&backend);
+    mPlatform = PlatformFactory::create(&backend);
 
     GTEST_ASSERT_EQ(uint8_t(backend), uint8_t(sBackend));
 
-    driver = platform->createDriver(nullptr, {});
+    driver = mPlatform->createDriver(nullptr, {});
     commandStream = std::make_unique<CommandStream>(*driver, commandBufferQueue.getCircularBuffer());
+
+    if (getBackend() != Backend::VULKAN && getBackend() != Backend::METAL &&
+            getBackend() != Backend::OPENGL) {
+        GTEST_SKIP() << "Compute driver tests currently target Vulkan, Metal, and OpenGL.";
+    }
 
     // We need at least feature level 2 to run the Compute tests
     if (driver->getFeatureLevel() < FeatureLevel::FEATURE_LEVEL_2) {
@@ -70,10 +78,17 @@ void ComputeTest::SetUp() {
 }
 
 void ComputeTest::TearDown() {
+    if (driver) {
+        flushAndWait();
+        commandStream.reset();
+        driver->terminate();
+        delete driver;
+        driver = nullptr;
+    }
+    if (mPlatform) {
+        PlatformFactory::destroy(&mPlatform);
+    }
     Test::TearDown();
-    flushAndWait();
-    driver->terminate();
-    delete driver;
 }
 
 
@@ -86,6 +101,7 @@ void ComputeTest::executeCommands() {
             commandBufferQueue.releaseBuffer(item);
         }
     }
+    driver->purge();
 }
 
 void ComputeTest::flushAndWait() {

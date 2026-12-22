@@ -73,6 +73,7 @@ class MetalPushConstantBuffer {
 public:
     void setPushConstant(PushConstantVariant value, uint8_t index);
     bool isDirty() const { return mDirty; }
+    bool empty() const noexcept { return mPushConstants.empty(); }
     void setBytes(id<MTLCommandEncoder> encoder, ShaderStage stage);
     void clear();
 
@@ -195,7 +196,6 @@ struct MetalContext {
     std::array<MetalDescriptorSet*, MAX_DESCRIPTOR_SET_COUNT> currentDescriptorSets = {};
     MetalBufferBindings<MAX_DESCRIPTOR_SET_COUNT, ShaderStage::VERTEX> vertexDescriptorBindings;
     MetalBufferBindings<MAX_DESCRIPTOR_SET_COUNT, ShaderStage::FRAGMENT> fragmentDescriptorBindings;
-    MetalBufferBindings<MAX_DESCRIPTOR_SET_COUNT, ShaderStage::COMPUTE> computeDescriptorBindings;
     MetalDynamicOffsets dynamicOffsets;
 
     // Keeps track of all alive textures.

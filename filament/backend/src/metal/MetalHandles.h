@@ -283,6 +283,10 @@ public:
 
     const MetalShaderCompiler::MetalFunctionBundle& getFunctions();
     const MetalShaderCompiler::MetalFunctionBundle& getFunctionsIfPresent() const;
+    id<MTLComputePipelineState> getOrCreateComputePipelineState();
+    utils::bitset8 getComputeDescriptorSetMask() const noexcept {
+        return mComputeDescriptorSetMask;
+    }
 
 private:
     void initialize();
@@ -290,6 +294,9 @@ private:
     MetalContext& mContext;
     MetalShaderCompiler::MetalFunctionBundle mFunctionBundle;
     MetalShaderCompiler::program_token_t mToken;
+    id<MTLComputePipelineState> mComputePipelineState = nil;
+    utils::bitset8 mComputeDescriptorSetMask;
+    bool mComputePipelineStateFailed = false;
 };
 
 struct PixelBufferShape {
@@ -540,6 +547,7 @@ struct MetalDescriptorSet : public HwDescriptorSet {
     MetalDescriptorSet(MetalDescriptorSetLayout* layout) noexcept;
 
     void finalize(MetalDriver* driver);
+    void finalizeCompute(MetalDriver* driver, id<MTLComputeCommandEncoder> computeEncoder);
 
     void setLabel(const utils::ImmutableCString& l) {
 #if FILAMENT_METAL_DEBUG_LABELS
@@ -570,6 +578,9 @@ struct MetalDescriptorSet : public HwDescriptorSet {
     std::vector<id<MTLResource>> vertexReadWriteResources;
     std::vector<id<MTLResource>> fragmentResources;
     std::vector<id<MTLResource>> fragmentReadWriteResources;
+    std::vector<id<MTLResource>> computeReadResources;
+    std::vector<id<MTLResource>> computeWriteResources;
+    std::vector<id<MTLResource>> computeReadWriteResources;
 
     std::vector<std::shared_ptr<MetalExternalImage>> externalImages;
 

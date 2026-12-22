@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2022 The Android Open Source Project
+ * Copyright (C) 2026 The Android Open Source Project
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -16,164 +16,360 @@
 
 #include "ComputeTest.h"
 
+#include "../src/GLSLPostProcessor.h"
+#include "builtinResource.h"
+
+#include <GlslangToSpv.h>
+#include <backend/BufferDescriptor.h>
+#include <backend/DriverEnums.h>
+#include <backend/PixelBufferDescriptor.h>
+#include <backend/Program.h>
+#include <glslang/Public/ShaderLang.h>
+#include <spirv_glsl.hpp>
+#include <utils/CString.h>
+#include <utils/FixedCapacityVector.h>
+
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
 using namespace filament;
 using namespace filament::backend;
 
-TEST_F(ComputeTest, basic) {
-    auto& driver = getDriverApi();
+namespace {
 
-    std::string shader_gles310 = {R"(
-#version 310 es
-layout(local_size_x = 16) in;
-void main() {
-}
-)"};
+Program createComputeProgram(const char* shaderSource, Backend backend = Backend::VULKAN,
+        bool isMobile = false, const DescriptorSetLayout& set0Layout = {}) {
+    glslang::TProgram glslangProgram;
+    glslang::TShader glslangShader(EShLangCompute);
+    glslangShader.setStrings(&shaderSource, 1);
+    glslangShader.setAutoMapBindings(false);
 
-    std::string shader_gl450 = {R"(
-#version 450 core
-layout(local_size_x = 16) in;
-void main() {
-}
-)"};
+    EShMessages const messages = EShMessages(EShMsgVulkanRules | EShMsgSpvRules);
+    if (!glslangShader.parse(&DefaultTBuiltInResource, 450, false, messages)) {
+        ADD_FAILURE() << glslangShader.getInfoLog();
+        return {};
+    }
+    glslangProgram.addShader(&glslangShader);
+    if (!glslangProgram.link(messages)) {
+        ADD_FAILURE() << glslangShader.getInfoLog();
+        return {};
+    }
 
-    std::string shader_msl = {R"(
-#include <simd/simd.h>
-#include <metal_stdlib>
-using namespace metal;
-constant uint3 WorkGroupSize [[maybe_unused]] = uint3(16u, 1u, 1u);
-kernel void main0() {}
-)"};
+    std::vector<uint32_t> spirv;
+    glslang::GlslangToSpv(*glslangProgram.getIntermediate(EShLangCompute), spirv);
 
-    std::string shader_spirv = {R"(
-// TODO: spirv test
-)"};
+    if (backend == Backend::METAL) {
+        filamat::DescriptorSets descriptors;
+        descriptors[0].reserve(set0Layout.descriptors.size());
+        for (auto const& d : set0Layout.descriptors) {
+            std::string const dummyName = "Resource" + std::to_string(d.binding);
+            descriptors[0].push_back({ utils::CString(dummyName.c_str()), d, std::nullopt });
+        }
+        std::string msl;
+        ShaderModel const sm = isMobile ? ShaderModel::MOBILE : ShaderModel::DESKTOP;
+        filamat::GLSLPostProcessor::spirvToMsl(
+                &spirv, &msl, ShaderStage::COMPUTE, sm, false, descriptors, nullptr);
+        Program program;
+        program.shaderLanguage(ShaderLanguage::MSL);
+        program.shader(ShaderStage::COMPUTE, msl.data(), msl.size() + 1);
+        return program;
+    }
 
-    std::string_view shader;
-    switch (getBackend()) {
-        case Backend::OPENGL:   shader = isMobile() ? shader_gles310 : shader_gl450;    break;
-        case Backend::VULKAN:   shader = shader_spirv;  break;
-        case Backend::METAL:    shader = shader_msl;    break;
-        default:
-            GTEST_FATAL_FAILURE_("unexpected backend");
+    if (backend == Backend::OPENGL) {
+        spirv_cross::CompilerGLSL glslCompiler(spirv);
+        spirv_cross::CompilerGLSL::Options options;
+        options.version = isMobile ? 310 : 430;
+        options.es = isMobile;
+        options.enable_420pack_extension = !isMobile;
+        glslCompiler.set_common_options(options);
+
+        Program::DescriptorBindingsInfo descriptors;
+        descriptors.reserve(set0Layout.descriptors.size());
+        spirv_cross::ShaderResources const resources = glslCompiler.get_shader_resources();
+        for (auto const& d : set0Layout.descriptors) {
+            utils::CString name;
+            if (d.type == DescriptorType::SHADER_STORAGE_BUFFER) {
+                for (auto const& sb : resources.storage_buffers) {
+                    if (glslCompiler.get_decoration(sb.id, spv::DecorationBinding) == d.binding) {
+                        name = utils::CString(sb.name.c_str());
+                        break;
+                    }
+                }
+            } else if (DescriptorSetLayoutDescriptor::isStorageImage(d.type)) {
+                for (auto const& img : resources.storage_images) {
+                    if (glslCompiler.get_decoration(img.id, spv::DecorationBinding) == d.binding) {
+                        name = utils::CString(img.name.c_str());
+                        break;
+                    }
+                }
+            }
+            descriptors.push_back({ name, d.type, d.binding });
+        }
+
+        std::string const glsl = glslCompiler.compile();
+        Program program;
+        program.shaderLanguage(ShaderLanguage::ESSL3);
+        program.shader(ShaderStage::COMPUTE, glsl.data(), glsl.size() + 1);
+        if (!descriptors.empty()) {
+            program.descriptorBindings(0, std::move(descriptors));
+        }
+        return program;
     }
 
     Program program;
-    program.shaderLanguage(ShaderLanguage::ESSL3);
-    program.shader(ShaderStage::COMPUTE, shader.data(), shader.size() + 1);
-
-    Handle<HwProgram> ph = driver.createProgram(std::move(program));
-    driver.dispatchCompute(ph, { 1, 1, 1 });
-    driver.destroyProgram(ph);
-    driver.finish();
-
-    executeCommands();
-    getDriver().purge();
+    program.shaderLanguage(ShaderLanguage::SPIRV);
+    program.shader(ShaderStage::COMPUTE, spirv.data(), spirv.size() * sizeof(uint32_t));
+    return program;
 }
 
-TEST_F(ComputeTest, copy) {
-    auto& driver = getDriverApi();
-
-    std::string shader_gles310 = {R"(
-#version 310 es
-layout(local_size_x = 16) in;
-layout(std430) buffer;
-layout(binding = 0) writeonly buffer Output { float elements[]; } output_data;
-layout(binding = 1) readonly  buffer Input0 { float elements[]; } input_data;
-void main() {
-    uint ident = gl_GlobalInvocationID.x;
-    output_data.elements[ident] = input_data.elements[ident];
-}
-)"};
-
-    std::string shader_gl450 = {R"(
-#version 450 core
-layout(local_size_x = 16) in;
-layout(std430) buffer;
-layout(binding = 0) writeonly buffer Output { float elements[]; } output_data;
-layout(binding = 1) readonly  buffer Input0 { float elements[]; } input_data;
-void main() {
-    uint ident = gl_GlobalInvocationID.x;
-    output_data.elements[ident] = input_data.elements[ident];
-}
-)"};
-
-    std::string shader_msl = {R"(
-#include <simd/simd.h>
-#include <metal_stdlib>
-using namespace metal;
-struct Output_data {
-    float elements[1];
-};
-struct Input_data {
-    float elements[1];
-};
-constant uint3 WorkGroupSize [[maybe_unused]] = uint3(16u, 1u, 1u);
-kernel void main0(device Output_data& output_data [[buffer(0)]],
-        device Input_data& input_data [[buffer(1)]],
-        uint3 GlobalInvocationID [[thread_position_in_grid]]) {
-    output_data.elements[GlobalInvocationID.x] = input_data.elements[GlobalInvocationID.x];
-}
-)"};
-
-    std::string shader_spirv = {R"(
-// TODO: spirv test
-)"};
-
-    std::string_view shader;
-    switch (getBackend()) {
-        case Backend::OPENGL:   shader = isMobile() ? shader_gles310 : shader_gl450;    break;
-        case Backend::VULKAN:   shader = shader_spirv;  break;
-        case Backend::METAL:    shader = shader_msl;    break;
-        default:
-            GTEST_FATAL_FAILURE_("unexpected backend");
-    }
-
-    size_t groupSize = 16;
-    size_t groupCount = 1024;
-    size_t size = groupSize * groupCount * sizeof(float);
-
-    std::vector<float> data(groupSize * groupCount);
-    std::generate(data.begin(), data.end(), [v = 0.0f]() mutable {
-        v = v + 1.0f;
-        return v;
+DescriptorSetLayout createStorageBufferLayout() {
+    DescriptorSetLayout layout;
+    layout.descriptors =
+            utils::FixedCapacityVector<DescriptorSetLayoutDescriptor>::with_capacity(2);
+    layout.descriptors.push_back({
+        .type = DescriptorType::SHADER_STORAGE_BUFFER,
+        .stageFlags = ShaderStageFlags::COMPUTE,
+        .binding = 0,
+        .flags = DescriptorFlags::WRITE_ONLY,
     });
+    layout.descriptors.push_back({
+        .type = DescriptorType::SHADER_STORAGE_BUFFER,
+        .stageFlags = ShaderStageFlags::COMPUTE,
+        .binding = 1,
+        .flags = DescriptorFlags::READ_ONLY,
+    });
+    return layout;
+}
 
-    driver.startCapture(0);
+DescriptorSetLayout createStorageImageLayout() {
+    DescriptorSetLayout layout;
+    layout.descriptors =
+            utils::FixedCapacityVector<DescriptorSetLayoutDescriptor>::with_capacity(1);
+    layout.descriptors.push_back({
+        .type = DescriptorType::STORAGE_IMAGE_2D_FLOAT,
+        .stageFlags = ShaderStageFlags::COMPUTE,
+        .binding = 0,
+        .flags = DescriptorFlags::WRITE_ONLY,
+    });
+    return layout;
+}
 
-    auto output_data = driver.createBufferObject(size, BufferObjectBinding::SHADER_STORAGE, BufferUsage::STATIC);
-    auto input_data = driver.createBufferObject(size, BufferObjectBinding::SHADER_STORAGE, BufferUsage::STATIC);
-    driver.updateBufferObject(input_data, { data.data(), size }, 0);
+std::vector<float> runUnaryComputeBufferTest(DriverApi& driver, Backend backend, bool isMobile,
+        const char* shaderSource, std::vector<float> const& input, math::uint3 workGroupCount,
+        math::uint3 computeGroupSize = { 0, 0, 0 }) {
+    uint32_t const bufferSize = static_cast<uint32_t>(input.size() * sizeof(float));
+    std::vector<float> readback(input.size(), 0.0f);
 
-    Program program;
-    program.shaderLanguage(ShaderLanguage::ESSL3);
-    program.shader(ShaderStage::COMPUTE, shader.data(), shader.size() + 1);
-    Handle<HwProgram> ph = driver.createProgram(std::move(program));
+    BufferObjectHandle const output = driver.createBufferObject(
+            bufferSize, BufferObjectBinding::SHADER_STORAGE, BufferUsage::STATIC);
+    BufferObjectHandle const inputBuffer = driver.createBufferObject(
+            bufferSize, BufferObjectBinding::SHADER_STORAGE, BufferUsage::STATIC);
+    driver.updateBufferObject(inputBuffer, { const_cast<float*>(input.data()), bufferSize }, 0);
 
+    DescriptorSetLayout const set0Layout = createStorageBufferLayout();
+    DescriptorSetLayoutHandle const layout =
+            driver.createDescriptorSetLayout(DescriptorSetLayout{ set0Layout });
+    DescriptorSetHandle const descriptorSet = driver.createDescriptorSet(layout);
+    driver.updateDescriptorSetBuffer(descriptorSet, 0, output, 0, bufferSize);
+    driver.updateDescriptorSetBuffer(descriptorSet, 1, inputBuffer, 0, bufferSize);
+    driver.bindDescriptorSet(descriptorSet, 0, {});
 
-    driver.bindBufferRange(BufferObjectBinding::SHADER_STORAGE, 0, output_data, 0, size);
-    driver.bindBufferRange(BufferObjectBinding::SHADER_STORAGE, 1, input_data, 0, size);
+    Program program = createComputeProgram(shaderSource, backend, isMobile, set0Layout);
+    program.descriptorLayout(0, set0Layout);
+    if (computeGroupSize.x > 0 && computeGroupSize.y > 0 && computeGroupSize.z > 0) {
+        program.computeGroupSize(computeGroupSize);
+    }
+    ProgramHandle const computeProgram = driver.createProgram(std::move(program));
 
-    driver.dispatchCompute(ph, { groupCount, 1, 1 });
+    driver.dispatchCompute(computeProgram, workGroupCount);
+    driver.readBufferSubData(output, 0, bufferSize, { readback.data(), bufferSize });
+    driver.destroyProgram(computeProgram);
+    driver.destroyDescriptorSet(descriptorSet);
+    driver.destroyDescriptorSetLayout(layout);
+    driver.destroyBufferObject(inputBuffer);
+    driver.destroyBufferObject(output);
+    driver.finish();
+    return readback;
+}
 
-// FIXME: we need a way to unbind the buffer in order to read from them
-//    driver.unbindBuffer(BufferObjectBinding::SHADER_STORAGE, 0);
-//    driver.unbindBuffer(BufferObjectBinding::SHADER_STORAGE, 1);
+} // anonymous namespace
 
-    float* const user = (float*)malloc(size);
-    driver.readBufferSubData(output_data, 0, size, { user, size });
+TEST_F(ComputeTest, dispatchesComputeProgram) {
+    auto& driver = getDriverApi();
+    ProgramHandle const program = driver.createProgram(createComputeProgram(R"(
+#version 450
+layout(local_size_x = 16) in;
+void main() {}
+)", getBackend(), isMobile()));
 
-    driver.destroyProgram(ph);
-    driver.destroyBufferObject(input_data);
-    driver.destroyBufferObject(output_data);
+    driver.dispatchCompute(program, { 1, 1, 1 });
+    driver.destroyProgram(program);
     driver.finish();
 
-    driver.stopCapture(0);
+    executeCommands();
+}
+
+TEST_F(ComputeTest, bindsStorageBuffersForCompute) {
+    constexpr uint32_t GROUP_SIZE = 16;
+    constexpr uint32_t GROUP_COUNT = 32;
+    constexpr uint32_t ELEMENT_COUNT = GROUP_SIZE * GROUP_COUNT;
+    std::vector<float> const input(ELEMENT_COUNT, 1.0f);
+    std::vector<float> readback = runUnaryComputeBufferTest(getDriverApi(), getBackend(),
+            isMobile(), R"(
+#version 450
+layout(local_size_x = 16) in;
+layout(set = 0, binding = 0, std430) writeonly buffer Output { float elements[]; } outputData;
+layout(set = 0, binding = 1, std430) readonly buffer Input { float elements[]; } inputData;
+void main() {
+    uint index = gl_GlobalInvocationID.x;
+    outputData.elements[index] = inputData.elements[index];
+}
+)", input, { GROUP_COUNT, 1, 1 });
+    executeCommands();
+
+    for (uint32_t i = 0; i < ELEMENT_COUNT; i++) {
+        EXPECT_FLOAT_EQ(readback[i], 1.0f);
+    }
+}
+
+TEST_F(ComputeTest, writesStorageImageFromCompute) {
+    auto& driver = getDriverApi();
+    constexpr uint32_t TEXTURE_SIZE = 8;
+
+    EXPECT_TRUE(driver.isImageFormatSupported(TextureFormat::RGBA8));
+    EXPECT_TRUE(driver.isImageFormatSupported(TextureFormat::RGBA32F));
+    EXPECT_FALSE(driver.isImageFormatSupported(TextureFormat::RGB8));
+    EXPECT_FALSE(driver.isImageFormatSupported(TextureFormat::DEPTH24));
+
+    TextureHandle const texture = driver.createTexture(SamplerType::SAMPLER_2D, 1,
+            TextureFormat::RGBA8, 1, TEXTURE_SIZE, TEXTURE_SIZE, 1,
+            TextureUsage::STORAGE | TextureUsage::SAMPLEABLE | TextureUsage::BLIT_SRC);
+    DescriptorSetLayout const set0Layout = createStorageImageLayout();
+    DescriptorSetLayoutHandle const layout =
+            driver.createDescriptorSetLayout(DescriptorSetLayout{ set0Layout });
+    DescriptorSetHandle const descriptorSet = driver.createDescriptorSet(layout);
+    driver.updateDescriptorSetTexture(descriptorSet, 0, texture, {});
+    driver.bindDescriptorSet(descriptorSet, 0, {});
+
+    Program program = createComputeProgram(R"(
+#version 450
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0, rgba8) uniform writeonly image2D outputImage;
+void main() {
+    imageStore(outputImage, ivec2(gl_GlobalInvocationID.xy), vec4(1.0, 0.0, 0.0, 1.0));
+}
+)", getBackend(), isMobile(), set0Layout);
+    program.descriptorLayout(0, set0Layout);
+    ProgramHandle const computeProgram = driver.createProgram(std::move(program));
+
+    std::vector<uint8_t> pixels(TEXTURE_SIZE * TEXTURE_SIZE * 4, 0);
+    driver.dispatchCompute(computeProgram, { 1, 1, 1 });
+    driver.readTexture(texture, 0, 0, 0, 0, TEXTURE_SIZE, TEXTURE_SIZE,
+            PixelBufferDescriptor(pixels.data(), pixels.size(), PixelDataFormat::RGBA,
+                    PixelDataType::UBYTE));
+    driver.destroyProgram(computeProgram);
+    driver.destroyDescriptorSet(descriptorSet);
+    driver.destroyDescriptorSetLayout(layout);
+    driver.destroyTexture(texture);
+    driver.finish();
 
     executeCommands();
-    getDriver().purge();
 
-    // TODO: check buffer content
-    EXPECT_EQ(memcmp(user, data.data(), size), 0);
+    for (size_t i = 0; i < pixels.size(); i += 4) {
+        EXPECT_EQ(pixels[i + 0], 255);
+        EXPECT_EQ(pixels[i + 1], 0);
+        EXPECT_EQ(pixels[i + 2], 0);
+        EXPECT_EQ(pixels[i + 3], 255);
+    }
+}
 
-    free(user);
+TEST_F(ComputeTest, dispatchesComputeWithProgramGroupSize) {
+    constexpr uint32_t GROUP_SIZE_X = 16;
+    std::vector<float> const input(GROUP_SIZE_X, 2.0f);
+
+    std::vector<float> readback = runUnaryComputeBufferTest(getDriverApi(), getBackend(),
+            isMobile(), R"(
+#version 450
+layout(local_size_x_id = 65533, local_size_y_id = 65534, local_size_z_id = 65535) in;
+layout(set = 0, binding = 0, std430) writeonly buffer Output { float elements[]; } outputData;
+layout(set = 0, binding = 1, std430) readonly buffer Input { float elements[]; } inputData;
+void main() {
+    uint index = gl_GlobalInvocationID.x;
+    outputData.elements[index] = inputData.elements[index] * float(gl_WorkGroupSize.x);
+}
+)", input, { 1, 1, 1 }, { GROUP_SIZE_X, 1, 1 });
+    executeCommands();
+
+    for (uint32_t i = 0; i < GROUP_SIZE_X; i++) {
+        EXPECT_FLOAT_EQ(readback[i], 32.0f);
+    }
+}
+
+TEST_F(ComputeTest, writesVertexAndShaderStorageBufferFromCompute) {
+    auto& driver = getDriverApi();
+    constexpr uint32_t VERTEX_COUNT = 4;
+    constexpr uint32_t BUFFER_SIZE = VERTEX_COUNT * sizeof(math::float4);
+    std::vector<math::float4> readback(VERTEX_COUNT, math::float4{ 0.0f });
+
+    BufferObjectHandle const vertexSsbo = driver.createBufferObject(BUFFER_SIZE,
+            BufferObjectBinding::VERTEX | BufferObjectBinding::SHADER_STORAGE,
+            BufferUsage::STATIC);
+
+    AttributeArray attributes = {};
+    attributes[0].offset = 0;
+    attributes[0].stride = sizeof(math::float4);
+    attributes[0].buffer = 0;
+    attributes[0].type = ElementType::FLOAT4;
+    VertexBufferInfoHandle const vbi = driver.createVertexBufferInfo(1, 1, attributes);
+    VertexBufferHandle const vb = driver.createVertexBuffer(VERTEX_COUNT, vbi);
+    driver.setVertexBufferObject(vb, 0, vertexSsbo);
+
+    DescriptorSetLayout set0Layout;
+    set0Layout.descriptors =
+            utils::FixedCapacityVector<DescriptorSetLayoutDescriptor>::with_capacity(1);
+    set0Layout.descriptors.push_back({
+        .type = DescriptorType::SHADER_STORAGE_BUFFER,
+        .stageFlags = ShaderStageFlags::COMPUTE,
+        .binding = 0,
+        .flags = DescriptorFlags::WRITE_ONLY,
+    });
+    DescriptorSetLayoutHandle const layout =
+            driver.createDescriptorSetLayout(DescriptorSetLayout{ set0Layout });
+    DescriptorSetHandle const descriptorSet = driver.createDescriptorSet(layout);
+    driver.updateDescriptorSetBuffer(descriptorSet, 0, vertexSsbo, 0, BUFFER_SIZE);
+    driver.bindDescriptorSet(descriptorSet, 0, {});
+
+    Program program = createComputeProgram(R"(
+#version 450
+layout(local_size_x = 4) in;
+layout(set = 0, binding = 0, std430) writeonly buffer Vertices { vec4 positions[]; } vertices;
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    vertices.positions[i] = vec4(float(i), float(i * 2u), float(i * 3u), 1.0);
+}
+)", getBackend(), isMobile(), set0Layout);
+    program.descriptorLayout(0, set0Layout);
+    ProgramHandle const computeProgram = driver.createProgram(std::move(program));
+
+    driver.dispatchCompute(computeProgram, { 1, 1, 1 });
+    driver.readBufferSubData(vertexSsbo, 0, BUFFER_SIZE, { readback.data(), BUFFER_SIZE });
+
+    driver.destroyProgram(computeProgram);
+    driver.destroyDescriptorSet(descriptorSet);
+    driver.destroyDescriptorSetLayout(layout);
+    driver.destroyVertexBuffer(vb);
+    driver.destroyVertexBufferInfo(vbi);
+    driver.destroyBufferObject(vertexSsbo);
+    driver.finish();
+
+    executeCommands();
+
+    for (uint32_t i = 0; i < VERTEX_COUNT; ++i) {
+        EXPECT_FLOAT_EQ(readback[i].x, float(i));
+        EXPECT_FLOAT_EQ(readback[i].y, float(i * 2u));
+        EXPECT_FLOAT_EQ(readback[i].z, float(i * 3u));
+        EXPECT_FLOAT_EQ(readback[i].w, 1.0f);
+    }
 }

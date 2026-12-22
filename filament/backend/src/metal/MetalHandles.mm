@@ -664,6 +664,33 @@ MetalIndexBuffer::MetalIndexBuffer(MetalContext& context, BufferUsage usage, uin
 
 MetalProgram::MetalProgram(MetalContext& context, Program&& program) noexcept
     : HwProgram(program.getName()), mContext(context) {
+    auto const& computeSource =
+            program.getShadersSource()[static_cast<size_t>(ShaderStage::COMPUTE)];
+    if (!computeSource.empty()) {
+        for (auto const& lb : program.getDescriptorSetLayouts()) {
+            if (lb.set < MAX_DESCRIPTOR_SET_COUNT) {
+                mComputeDescriptorSetMask.set(lb.set);
+            }
+        }
+        auto const& descBindings = program.getDescriptorBindings();
+        for (size_t s = 0; s < descBindings.size(); ++s) {
+            if (!descBindings[s].empty()) {
+                mComputeDescriptorSetMask.set(s);
+            }
+        }
+        if (mComputeDescriptorSetMask.none() &&
+                program.getShaderLanguage() == ShaderLanguage::MSL) {
+            std::string_view const view(
+                    reinterpret_cast<char const*>(computeSource.data()), computeSource.size());
+            for (size_t s = 0; s < MAX_DESCRIPTOR_SET_COUNT; ++s) {
+                char marker[24];
+                snprintf(marker, sizeof(marker), "spvDescriptorSet%zu", s);
+                if (view.find(marker) != std::string_view::npos) {
+                    mComputeDescriptorSetMask.set(s);
+                }
+            }
+        }
+    }
     mToken = context.shaderCompiler->createProgram(program.getName(), std::move(program));
     assert_invariant(mToken);
 }
@@ -675,6 +702,30 @@ const MetalShaderCompiler::MetalFunctionBundle& MetalProgram::getFunctions() {
 
 const MetalShaderCompiler::MetalFunctionBundle& MetalProgram::getFunctionsIfPresent() const {
     return mFunctionBundle;
+}
+
+id<MTLComputePipelineState> MetalProgram::getOrCreateComputePipelineState() {
+    if (mComputePipelineState || mComputePipelineStateFailed) {
+        return mComputePipelineState;
+    }
+    auto const& functions = getFunctions();
+    auto compute = functions.getComputeFunction();
+    assert_invariant(compute);
+    NSError* error = nil;
+    mComputePipelineState = [mContext.device newComputePipelineStateWithFunction:compute
+                                                                           error:&error];
+    if (error) {
+        auto description = [error.localizedDescription cStringUsingEncoding:NSUTF8StringEncoding];
+        LOG(ERROR) << description;
+    }
+    if (!mComputePipelineState) {
+        mComputePipelineStateFailed = true;
+    }
+#if !FILAMENT_ENABLE_MATDBG
+    FILAMENT_CHECK_POSTCONDITION(mComputePipelineState != nil)
+            << "Unable to create Metal compute pipeline state.";
+#endif
+    return mComputePipelineState;
 }
 
 void MetalProgram::initialize() {
@@ -1699,6 +1750,28 @@ void MetalDescriptorSet::finalize(MetalDriver* driver) {
     useStageResources(encoder, vertexReadWriteResources, kReadWrite, MTLRenderStageVertex);
     useStageResources(encoder, fragmentResources, MTLResourceUsageRead, MTLRenderStageFragment);
     useStageResources(encoder, fragmentReadWriteResources, kReadWrite, MTLRenderStageFragment);
+}
+
+void MetalDescriptorSet::finalizeCompute(MetalDriver* driver,
+        id<MTLComputeCommandEncoder> computeEncoder) {
+    [computeEncoder useResource:driver->mContext->emptyBuffer usage:MTLResourceUsageRead];
+    [computeEncoder useResource:getOrCreateEmptyTexture(driver->mContext)
+                          usage:MTLResourceUsageRead];
+    if (!computeReadResources.empty()) {
+        [computeEncoder useResources:computeReadResources.data()
+                               count:computeReadResources.size()
+                               usage:MTLResourceUsageRead];
+    }
+    if (!computeWriteResources.empty()) {
+        [computeEncoder useResources:computeWriteResources.data()
+                               count:computeWriteResources.size()
+                               usage:MTLResourceUsageWrite];
+    }
+    if (!computeReadWriteResources.empty()) {
+        [computeEncoder useResources:computeReadWriteResources.data()
+                               count:computeReadWriteResources.size()
+                               usage:MTLResourceUsageRead | MTLResourceUsageWrite];
+    }
 }
 
 id<MTLBuffer> MetalDescriptorSet::finalizeAndGetBuffer(MetalDriver* driver, ShaderStage stage) {

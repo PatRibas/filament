@@ -24,7 +24,10 @@
 #include <utils/Logger.h>
 #include <utils/Mutex.h>
 
+#include <algorithm>
 #include <chrono>
+#include <cstdio>
+#include <string_view>
 
 namespace filament::backend {
 
@@ -96,10 +99,36 @@ bool MetalShaderCompiler::isParallelShaderCompileSupported() const noexcept {
     return mMode == Mode::ASYNCHRONOUS;
 }
 
+static MTLSize parseWorkGroupSize(const char* source, size_t length) noexcept {
+    std::string_view const view(source, length);
+    constexpr std::string_view token = "gl_WorkGroupSize";
+    size_t pos = view.find(token);
+    if (pos == std::string_view::npos) {
+        return MTLSizeMake(1u, 1u, 1u);
+    }
+    pos = view.find("uint3(", pos + token.size());
+    if (pos == std::string_view::npos) {
+        return MTLSizeMake(1u, 1u, 1u);
+    }
+    pos += 6; // skip "uint3("
+    unsigned int x = 1u, y = 1u, z = 1u;
+    if (std::sscanf(source + pos, "%uu, %uu, %uu", &x, &y, &z) == 3 ||
+            std::sscanf(source + pos, "%u, %u, %u", &x, &y, &z) == 3) {
+        return MTLSizeMake(std::max(1u, x), std::max(1u, y), std::max(1u, z));
+    }
+    return MTLSizeMake(1u, 1u, 1u);
+}
+
 /* static */ MetalShaderCompiler::MetalFunctionBundle MetalShaderCompiler::compileProgram(
         const Program& program, id<MTLDevice> device) {
     std::array<id<MTLFunction>, Program::SHADER_TYPE_COUNT> functions = { nil };
+    math::uint3 const explicitGs = program.getComputeGroupSize();
+    bool const hasExplicitGs = explicitGs.x > 0 && explicitGs.y > 0 && explicitGs.z > 0;
+    MTLSize computeThreadsPerThreadgroup = hasExplicitGs
+            ? MTLSizeMake(explicitGs.x, explicitGs.y, explicitGs.z)
+            : MTLSizeMake(1u, 1u, 1u);
     const auto& sources = program.getShadersSource();
+    auto const& specializationConstants = program.getSpecializationConstants();
     for (size_t i = 0; i < Program::SHADER_TYPE_COUNT; i++) {
         const auto& source = sources[i];
         // It's okay for some shaders to be empty, they shouldn't be used in any draw calls.
@@ -116,6 +145,10 @@ bool MetalShaderCompiler::isParallelShaderCompileSupported() const noexcept {
                 options.fastMathEnabled = YES;
 
                 assert_invariant(source[source.size() - 1] == '\0');
+                if (static_cast<ShaderStage>(i) == ShaderStage::COMPUTE && !hasExplicitGs) {
+                    computeThreadsPerThreadgroup = parseWorkGroupSize(
+                            reinterpret_cast<const char*>(source.data()), source.size() - 1);
+                }
                 // the shader string is null terminated and the length includes the null character
                 NSString* objcSource = [[NSString alloc] initWithBytes:source.data()
                                                                 length:source.size() - 1
@@ -152,16 +185,29 @@ bool MetalShaderCompiler::isParallelShaderCompileSupported() const noexcept {
         }
 
         MTLFunctionConstantValues* constants = [MTLFunctionConstantValues new];
-        auto const& specializationConstants = program.getSpecializationConstants();
-        for (size_t i = 0; i < specializationConstants.size(); i++) {
-            auto const& sc = specializationConstants[i];
+        for (size_t scIndex = 0; scIndex < specializationConstants.size(); scIndex++) {
+            auto const& sc = specializationConstants[scIndex];
             const std::array<MTLDataType, 4> types{
                     MTLDataTypeInt, MTLDataTypeFloat, MTLDataTypeBool, MTLDataTypeUInt };
-            std::visit([i, constants, type = types[sc.index()]](auto&& arg) {
+            std::visit([scIndex, constants, type = types[sc.index()]](auto&& arg) {
                 [constants setConstantValue:&arg
                                        type:type
-                                    atIndex:i];
+                                    atIndex:scIndex];
             }, sc);
+        }
+        if (static_cast<ShaderStage>(i) == ShaderStage::COMPUTE && hasExplicitGs) {
+            uint32_t const gx = explicitGs.x;
+            uint32_t const gy = explicitGs.y;
+            uint32_t const gz = explicitGs.z;
+            [constants setConstantValue:&gx
+                                   type:MTLDataTypeUInt
+                                atIndex:Program::COMPUTE_GROUP_SIZE_SPEC_ID_X];
+            [constants setConstantValue:&gy
+                                   type:MTLDataTypeUInt
+                                atIndex:Program::COMPUTE_GROUP_SIZE_SPEC_ID_Y];
+            [constants setConstantValue:&gz
+                                   type:MTLDataTypeUInt
+                                atIndex:Program::COMPUTE_GROUP_SIZE_SPEC_ID_Z];
         }
 
         id<MTLFunction> function = [library newFunctionWithName:@"main0"
@@ -206,7 +252,7 @@ bool MetalShaderCompiler::isParallelShaderCompileSupported() const noexcept {
     }
 
     if (isComputeProgram) {
-        return MetalFunctionBundle::compute(computeFunction);
+        return MetalFunctionBundle::compute(computeFunction, computeThreadsPerThreadgroup);
     }
 
     // Should never reach here.

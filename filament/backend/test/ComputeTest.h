@@ -22,9 +22,14 @@
 
 #include <gtest/gtest.h>
 
+namespace filament::backend {
+class Platform;
+} // namespace filament::backend
+
 class ComputeTest : public ::testing::Test {
     static filament::backend::Backend sBackend;
 
+    filament::backend::Platform* mPlatform = nullptr;
     filament::backend::Driver* driver = nullptr;
     filament::backend::CommandBufferQueue commandBufferQueue;
     std::unique_ptr<filament::backend::DriverApi> commandStream;

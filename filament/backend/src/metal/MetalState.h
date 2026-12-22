@@ -52,12 +52,11 @@ namespace backend {
 //   ----------------------
 //   Bindings    Buffer name                          Count
 //   ------------------------------------------------------
-//   0-3         SSBO buffers                             4   MAX_SSBO_COUNT
 //   20          Push constants                           1
 //   21-24       Descriptor sets (argument buffers)       4   limited by MAX_DESCRIPTOR_SET_COUNT
 //   25          Dynamic offset buffer                    1
 //
-//   Total                                               10
+//   Total                                                6
 
 // The total number of vertex buffer "slots" that the Metal backend can bind.
 // + 1 to account for the zero buffer, a placeholder buffer used internally by the Metal backend.

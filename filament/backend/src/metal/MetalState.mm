@@ -250,9 +250,6 @@ void MetalBufferBindings<N, stage>::bindBuffers(
         } else if constexpr (stage == ShaderStage::FRAGMENT) {
             [(id<MTLRenderCommandEncoder>)encoder setFragmentBufferOffset:mOffsets[i]
                                                                   atIndex:i + startIndex];
-        } else if constexpr (stage == ShaderStage::COMPUTE) {
-            [(id<MTLComputeCommandEncoder>)encoder setBufferOffset:mOffsets[i]
-                                                           atIndex:i + startIndex];
         }
     });
     mDirtyOffsets.reset();
@@ -266,10 +263,6 @@ void MetalBufferBindings<N, stage>::bindBuffers(
             [(id<MTLRenderCommandEncoder>)encoder setFragmentBuffer:mBuffers[i]
                                                              offset:mOffsets[i]
                                                             atIndex:i + startIndex];
-        } else if constexpr (stage == ShaderStage::COMPUTE) {
-            [(id<MTLComputeCommandEncoder>)encoder setBuffer:mBuffers[i]
-                                                      offset:mOffsets[i]
-                                                     atIndex:i + startIndex];
         }
     });
     mDirtyBuffers.reset();
@@ -277,7 +270,6 @@ void MetalBufferBindings<N, stage>::bindBuffers(
 
 template class MetalBufferBindings<MAX_DESCRIPTOR_SET_COUNT, ShaderStage::VERTEX>;
 template class MetalBufferBindings<MAX_DESCRIPTOR_SET_COUNT, ShaderStage::FRAGMENT>;
-template class MetalBufferBindings<MAX_DESCRIPTOR_SET_COUNT, ShaderStage::COMPUTE>;
 
 } // namespace backend
 } // namespace filament

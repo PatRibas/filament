@@ -374,6 +374,7 @@ void MetalDriver::endFrame(uint32_t frameId) {
     // If we haven't committed the command buffer (if the frame was canceled), do it now. There may
     // be commands in it (like fence signaling) that need to execute.
     submitPendingCommands(mContext);
+    mContext->currentPushConstants[static_cast<size_t>(ShaderStage::COMPUTE)].clear();
 
     mContext->bufferPool->gc();
 
@@ -428,6 +429,35 @@ void MetalDriver::skipFrame(SkipFrameFlags const flags) {
     }
 }
 
+namespace {
+
+void trackDescriptorResource(MetalDescriptorSet& descriptorSet, ShaderStageFlags stageFlags,
+        bool isWritable, bool isWriteOnly, id<MTLResource> resource) {
+    auto const addUnique = [](std::vector<id<MTLResource>>& vec, id<MTLResource> res) {
+        if (std::find(vec.begin(), vec.end(), res) == vec.end()) {
+            vec.push_back(res);
+        }
+    };
+    if (any(stageFlags & ShaderStageFlags::VERTEX)) {
+        addUnique(isWritable ? descriptorSet.vertexReadWriteResources
+                             : descriptorSet.vertexResources,
+                resource);
+    }
+    if (any(stageFlags & ShaderStageFlags::FRAGMENT)) {
+        addUnique(isWritable ? descriptorSet.fragmentReadWriteResources
+                             : descriptorSet.fragmentResources,
+                resource);
+    }
+    if (any(stageFlags & ShaderStageFlags::COMPUTE)) {
+        addUnique(isWriteOnly ? descriptorSet.computeWriteResources
+                        : (isWritable ? descriptorSet.computeReadWriteResources
+                                      : descriptorSet.computeReadResources),
+                resource);
+    }
+}
+
+} // anonymous namespace
+
 void MetalDriver::updateDescriptorSetBuffer(
         backend::DescriptorSetHandle dsh,
         backend::descriptor_binding_t binding,
@@ -459,17 +489,10 @@ void MetalDriver::updateDescriptorSetBuffer(
     }
 
     descriptorSet->buffers[binding] = { mtlBuffer, offset, size };
-    bool const isWritable = found->type == DescriptorType::SHADER_STORAGE_BUFFER &&
-            !any(found->flags & DescriptorFlags::READ_ONLY);
-    ShaderStageFlags stageFlags = found->stageFlags;
-    if (any(stageFlags & ShaderStageFlags::VERTEX)) {
-        (isWritable ? descriptorSet->vertexReadWriteResources : descriptorSet->vertexResources)
-                .push_back(mtlBuffer);
-    }
-    if (any(stageFlags & ShaderStageFlags::FRAGMENT)) {
-        (isWritable ? descriptorSet->fragmentReadWriteResources : descriptorSet->fragmentResources)
-                .push_back(mtlBuffer);
-    }
+    bool const isStorageBuffer = found->type == DescriptorType::SHADER_STORAGE_BUFFER;
+    bool const isWritable = isStorageBuffer && !any(found->flags & DescriptorFlags::READ_ONLY);
+    bool const isWriteOnly = isStorageBuffer && any(found->flags & DescriptorFlags::WRITE_ONLY);
+    trackDescriptorResource(*descriptorSet, found->stageFlags, isWritable, isWriteOnly, mtlBuffer);
 }
 
 void MetalDriver::updateDescriptorSetTexture(
@@ -499,6 +522,7 @@ void MetalDriver::updateDescriptorSetTexture(
 
     const bool isStorageImage = DescriptorSetLayoutDescriptor::isStorageImage(found->type);
     const bool isWritable = isStorageImage && !any(found->flags & DescriptorFlags::READ_ONLY);
+    const bool isWriteOnly = isStorageImage && any(found->flags & DescriptorFlags::WRITE_ONLY);
     id<MTLTexture> mtlTexture =
             isStorageImage ? texture->getMtlTextureForWrite() : texture->getMtlTextureForRead();
     if (texture->target == SamplerType::SAMPLER_EXTERNAL) {
@@ -509,16 +533,8 @@ void MetalDriver::updateDescriptorSetTexture(
     assert_invariant(mtlTexture != nil);
 
     descriptorSet->textures[binding] = MetalDescriptorSet::TextureBinding { mtlTexture, params };
-
-    ShaderStageFlags stageFlags = found->stageFlags;
-    if (any(stageFlags & ShaderStageFlags::VERTEX)) {
-        (isWritable ? descriptorSet->vertexReadWriteResources : descriptorSet->vertexResources)
-                .push_back(mtlTexture);
-    }
-    if (any(stageFlags & ShaderStageFlags::FRAGMENT)) {
-        (isWritable ? descriptorSet->fragmentReadWriteResources : descriptorSet->fragmentResources)
-                .push_back(mtlTexture);
-    }
+    trackDescriptorResource(
+            *descriptorSet, found->stageFlags, isWritable, isWriteOnly, mtlTexture);
 }
 
 void MetalDriver::flush(int) {
@@ -2066,7 +2082,6 @@ void MetalDriver::beginRenderPass(Handle<HwRenderTarget> rth,
     mContext->finalizedDescriptorSets.clear();
     mContext->vertexDescriptorBindings.invalidate();
     mContext->fragmentDescriptorBindings.invalidate();
-    mContext->computeDescriptorBindings.invalidate();
     mContext->dynamicOffsets.setDirty(true);
 
     // Finalize any descriptor sets that were bound before the render pass.
@@ -2085,9 +2100,8 @@ void MetalDriver::beginRenderPass(Handle<HwRenderTarget> rth,
     mContext->fragmentDescriptorBindings.bindBuffers(
             mContext->currentRenderPassEncoder, DESCRIPTOR_SET_BINDING_START);
 
-    for (auto& pc : mContext->currentPushConstants) {
-        pc.clear();
-    }
+    mContext->currentPushConstants[static_cast<size_t>(ShaderStage::VERTEX)].clear();
+    mContext->currentPushConstants[static_cast<size_t>(ShaderStage::FRAGMENT)].clear();
 }
 
 void MetalDriver::nextSubpass(int dummy) {}
@@ -2154,10 +2168,10 @@ void MetalDriver::commit(Handle<HwSwapChain> sch) {
 
 void MetalDriver::setPushConstant(backend::ShaderStage stage, uint8_t index,
         backend::PushConstantVariant value) {
-    if (UTILS_UNLIKELY(mContext->currentRenderPassAbandoned)) {
+    if (UTILS_UNLIKELY(mContext->currentRenderPassAbandoned && stage != ShaderStage::COMPUTE)) {
         return;
     }
-    FILAMENT_CHECK_PRECONDITION(isInRenderPass(mContext))
+    FILAMENT_CHECK_PRECONDITION(stage == ShaderStage::COMPUTE || isInRenderPass(mContext))
             << "setPushConstant must be called inside a render pass.";
     assert_invariant(static_cast<size_t>(stage) < mContext->currentPushConstants.size());
     MetalPushConstantBuffer& pushConstants =
@@ -2819,10 +2833,10 @@ void MetalDriver::draw2(uint32_t indexOffset, uint32_t indexCount, uint32_t inst
     }
 
     // Update push constants.
-    for (size_t i = 0; i < Program::SHADER_TYPE_COUNT; i++) {
-        auto& pushConstants = mContext->currentPushConstants[i];
+    for (ShaderStage const stage : { ShaderStage::VERTEX, ShaderStage::FRAGMENT }) {
+        auto& pushConstants = mContext->currentPushConstants[static_cast<size_t>(stage)];
         if (UTILS_UNLIKELY(pushConstants.isDirty())) {
-            pushConstants.setBytes(mContext->currentRenderPassEncoder, static_cast<ShaderStage>(i));
+            pushConstants.setBytes(mContext->currentRenderPassEncoder, stage);
         }
     }
 
@@ -2868,10 +2882,10 @@ void MetalDriver::drawArrays(uint32_t vertexOffset, uint32_t vertexCount,
     }
 
     // Update push constants.
-    for (size_t i = 0; i < Program::SHADER_TYPE_COUNT; i++) {
-        auto& pushConstants = mContext->currentPushConstants[i];
+    for (ShaderStage const stage : { ShaderStage::VERTEX, ShaderStage::FRAGMENT }) {
+        auto& pushConstants = mContext->currentPushConstants[static_cast<size_t>(stage)];
         if (UTILS_UNLIKELY(pushConstants.isDirty())) {
-            pushConstants.setBytes(mContext->currentRenderPassEncoder, static_cast<ShaderStage>(i));
+            pushConstants.setBytes(mContext->currentRenderPassEncoder, stage);
         }
     }
 
@@ -2899,10 +2913,14 @@ void MetalDriver::dispatchCompute(Handle<HwProgram> program, math::uint3 workGro
     FILAMENT_CHECK_PRECONDITION(!isInRenderPass(mContext))
             << "dispatchCompute must be called outside of a render pass.";
 
+    if (workGroupCount.x == 0 || workGroupCount.y == 0 || workGroupCount.z == 0) {
+        return;
+    }
+
     auto mtlProgram = handle_cast<MetalProgram>(program);
 
     // This might block until the shader compilation has finished.
-    auto functions = mtlProgram->getFunctions();
+    auto const& functions = mtlProgram->getFunctions();
 
     // If the material debugger is enabled, avoid fatal (or cascading) errors and that can occur
     // during the draw call when the program is invalid. The shader compile error has already been
@@ -2911,29 +2929,61 @@ void MetalDriver::dispatchCompute(Handle<HwProgram> program, math::uint3 workGro
         return;
     }
 
-    auto compute = functions.getComputeFunction();
+    functions.validate();
 
-    assert_invariant(bool(functions) && compute);
+    MTLSize threadsPerThreadgroup = functions.getComputeThreadsPerThreadgroup();
+
+    assert_invariant(bool(functions) && functions.getComputeFunction());
+
+    id<MTLComputePipelineState> computePipelineState =
+            mtlProgram->getOrCreateComputePipelineState();
+#if FILAMENT_ENABLE_MATDBG
+    if (UTILS_UNLIKELY(!computePipelineState ||
+                threadsPerThreadgroup.width * threadsPerThreadgroup.height *
+                        threadsPerThreadgroup.depth >
+                        computePipelineState.maxTotalThreadsPerThreadgroup)) {
+        return;
+    }
+#endif
+    FILAMENT_CHECK_POSTCONDITION(
+            threadsPerThreadgroup.width * threadsPerThreadgroup.height *
+                    threadsPerThreadgroup.depth <=
+            computePipelineState.maxTotalThreadsPerThreadgroup)
+            << "Compute workgroup size exceeds maxTotalThreadsPerThreadgroup.";
 
     id<MTLComputeCommandEncoder> computeEncoder =
             [getPendingCommandBuffer(mContext) computeCommandEncoder];
-
-    NSError* error = nil;
-    id<MTLComputePipelineState> computePipelineState =
-            [mContext->device newComputePipelineStateWithFunction:compute
-                                                            error:&error];
-    if (error) {
-        auto description = [error.localizedDescription cStringUsingEncoding:NSUTF8StringEncoding];
-        LOG(ERROR) << description;
+    if (!mContext->groupMarkers.empty()) {
+        computeEncoder.label = [NSString stringWithCString:mContext->groupMarkers.top()
+                                                  encoding:NSUTF8StringEncoding];
     }
-    FILAMENT_CHECK_POSTCONDITION(computePipelineState != nil)
-            << "Unable to create Metal compute pipeline state.";
 
     [computeEncoder setComputePipelineState:computePipelineState];
 
+    mtlProgram->getComputeDescriptorSetMask().forEachSetBit([&](size_t i) {
+        if (auto* descriptorSet = mContext->currentDescriptorSets[i]) {
+            descriptorSet->finalizeCompute(this, computeEncoder);
+            if (id<MTLBuffer> buf = descriptorSet->finalizeAndGetBuffer(this, ShaderStage::COMPUTE)) {
+                [computeEncoder setBuffer:buf offset:0 atIndex:DESCRIPTOR_SET_BINDING_START + i];
+            }
+        }
+    });
+
+    const auto [size, data] = mContext->dynamicOffsets.getOffsets();
+    if (size > 0) {
+        [computeEncoder setBytes:data
+                          length:size * sizeof(uint32_t)
+                         atIndex:DYNAMIC_OFFSET_BINDING];
+    }
+
+    auto& pushConstants =
+            mContext->currentPushConstants[static_cast<size_t>(ShaderStage::COMPUTE)];
+    if (!pushConstants.empty()) {
+        pushConstants.setBytes(computeEncoder, ShaderStage::COMPUTE);
+        pushConstants.clear();
+    }
+
     MTLSize threadgroupsPerGrid = MTLSizeMake(workGroupCount.x, workGroupCount.y, workGroupCount.z);
-    // FIXME: the threadgroup size should be specified in the Program
-    MTLSize threadsPerThreadgroup = MTLSizeMake(16u, 1u, 1u);
     [computeEncoder dispatchThreadgroups:threadgroupsPerGrid
                    threadsPerThreadgroup:threadsPerThreadgroup];
 
