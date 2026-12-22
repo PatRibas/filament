@@ -39,6 +39,8 @@ VkBufferUsageFlags getVkBufferUsage(VulkanBufferBinding usage) {
             return VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
         case VulkanBufferBinding::SHADER_STORAGE:
             return VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+        case VulkanBufferBinding::VERTEX_AND_SHADER_STORAGE:
+            return VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
         case VulkanBufferBinding::UNKNOWN:
             return 0;
     }
@@ -149,7 +151,8 @@ VulkanGpuBuffer const* VulkanBufferCache::allocate(VulkanBufferBinding binding,
         // (VERTEX or SHADER_STORAGE) through `readBufferSubData`.
         .usage = getVkBufferUsage(binding) | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
                 ((binding == VulkanBufferBinding::VERTEX ||
-                        binding == VulkanBufferBinding::SHADER_STORAGE)
+                        binding == VulkanBufferBinding::SHADER_STORAGE ||
+                        binding == VulkanBufferBinding::VERTEX_AND_SHADER_STORAGE)
                         ? VK_BUFFER_USAGE_TRANSFER_SRC_BIT
                         : VkBufferUsageFlags(0)),
     };
@@ -213,6 +216,9 @@ VulkanBufferCache::BufferPool& VulkanBufferCache::getPool(VulkanBufferBinding bi
             break;
         case VulkanBufferBinding::SHADER_STORAGE:
             poolIndex = 3;
+            break;
+        case VulkanBufferBinding::VERTEX_AND_SHADER_STORAGE:
+            poolIndex = 4;
             break;
         case VulkanBufferBinding::UNKNOWN:
             PANIC_LOG("There's no pool for buffers with unkown binding.");
