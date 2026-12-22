@@ -177,6 +177,10 @@ void WebGPUDriver::terminate() {
     }
 
     finish();
+    mComputePushConstants = {};
+    mSetComputePushConstants.reset();
+    mEmptyBindGroup = nullptr;
+    mEmptyBindGroupLayout = nullptr;
 }
 
 void WebGPUDriver::tick(int) {
@@ -215,10 +219,12 @@ void WebGPUDriver::endFrame(const uint32_t /* frameId */) {
     mPipelineLayoutCache.onFrameEnd();
     mPipelineCache.onFrameEnd();
 
-    // Clear the currently bound descriptor sets at the end of the frame.
+    // Clear the currently bound descriptor sets and staged compute push constants at frame end.
     for (size_t i = 0; i < MAX_DESCRIPTOR_SET_COUNT; i++) {
         mCurrentDescriptorSets[i] = {};
     }
+    mComputePushConstants = {};
+    mSetComputePushConstants.reset();
 
     // Garbage collection (if necessary)
     mStagePool.gc();
@@ -928,7 +934,8 @@ void WebGPUDriver::createDescriptorSetR(Handle<HwDescriptorSet> descriptorSetHan
     FWGPU_SYSTRACE_SCOPE();
     auto layout = handleCast<WebGPUDescriptorSetLayout>(descriptorSetLayoutHandle);
     constructHandle<WebGPUDescriptorSet>(descriptorSetHandle, layout->getLayout(),
-            layout->getBindGroupEntries(), layout->getStorageLayoutCache());
+            layout->getBindGroupEntries(), layout->getStorageLayoutCache(),
+            layout->hasComputeVisibility());
     setDebugTag(descriptorSetHandle.getId(), std::move(tag));
 }
 
@@ -1833,6 +1840,13 @@ void WebGPUDriver::commit(Handle<HwSwapChain> sch) {
 
 void WebGPUDriver::setPushConstant(backend::ShaderStage stage, uint8_t index,
         backend::PushConstantVariant value) {
+    if (stage == ShaderStage::COMPUTE) {
+        if (index < mComputePushConstants.size()) {
+            mComputePushConstants[index] = value;
+            mSetComputePushConstants.set(index);
+        }
+        return;
+    }
     assert_invariant(mRenderPassEncoder && "Should be called within a renderpass");
     assert_invariant(mPipelineState.program && "Expect a program when writing to push constants");
     mPipelineState.program->pushConstantDescription.setPushConstant(mRenderPassEncoder, stage,
@@ -2346,7 +2360,7 @@ void WebGPUDriver::bindPipeline(PipelineState const& pipelineState) {
     WebGPURenderTarget const* renderTarget{ mCurrentRenderTarget };
     assert_invariant(renderTarget);
     assert_invariant(program->computeShaderModule == nullptr &&
-                     "WebGPU backend does not (yet) support compute pipelines.");
+                     "Compute programs cannot be bound to a render pipeline.");
     FILAMENT_CHECK_POSTCONDITION(program->vertexShaderModule)
             << "WebGPU backend requires a vertex shader module for a render pipeline";
     const auto vertexBufferInfo{ handleCast<WebGPUVertexBufferInfo>(
@@ -2492,8 +2506,89 @@ void WebGPUDriver::draw(PipelineState pipelineState,
     draw2(indexOffset, indexCount, instanceCount);
 }
 
-void WebGPUDriver::dispatchCompute(Handle<HwProgram> program, math::uint3 workGroupCount) {
-    //todo
+void WebGPUDriver::dispatchCompute(Handle<HwProgram> programHandle, math::uint3 workGroupCount) {
+    FWGPU_SYSTRACE_SCOPE();
+    FILAMENT_CHECK_PRECONDITION(mRenderPassEncoder == nullptr)
+            << "dispatchCompute must be called outside of a render pass.";
+    const auto program{ handleCast<WebGPUProgram>(programHandle) };
+    FILAMENT_CHECK_PRECONDITION(program && program->computeShaderModule)
+            << "dispatchCompute requires a compute shader program.";
+    if (workGroupCount.x == 0 || workGroupCount.y == 0 || workGroupCount.z == 0) {
+        return;
+    }
+    uint32_t const maxWorkgroups = mDeviceLimits.maxComputeWorkgroupsPerDimension;
+    FILAMENT_CHECK_PRECONDITION(workGroupCount.x <= maxWorkgroups &&
+                                workGroupCount.y <= maxWorkgroups &&
+                                workGroupCount.z <= maxWorkgroups)
+            << "dispatchCompute workGroupCount (" << workGroupCount.x << ", " << workGroupCount.y
+            << ", " << workGroupCount.z << ") exceeds maxComputeWorkgroupsPerDimension ("
+            << maxWorkgroups << ").";
+
+    std::array<wgpu::BindGroupLayout, MAX_DESCRIPTOR_SET_COUNT> bindGroupLayouts{};
+    size_t bindGroupLayoutCount = 0;
+    program->computeDescriptorSetMask.forEachSetBit([&](size_t set) {
+        bindGroupLayoutCount = set + 1;
+    });
+    for (size_t i = 0; i < bindGroupLayoutCount; i++) {
+        if (program->computeDescriptorSetMask.test(i) &&
+                mCurrentDescriptorSets[i].hasComputeVisibility &&
+                mCurrentDescriptorSets[i].layout) {
+            bindGroupLayouts[i] = mCurrentDescriptorSets[i].layout;
+        } else {
+            if (!mEmptyBindGroupLayout) {
+                wgpu::BindGroupLayoutDescriptor const emptyLayoutDesc{ .label = "empty_bgl" };
+                mEmptyBindGroupLayout = mDevice.CreateBindGroupLayout(&emptyLayoutDesc);
+                wgpu::BindGroupDescriptor const emptyBgDesc{
+                    .label = "empty_bg",
+                    .layout = mEmptyBindGroupLayout,
+                };
+                mEmptyBindGroup = mDevice.CreateBindGroup(&emptyBgDesc);
+            }
+            bindGroupLayouts[i] = mEmptyBindGroupLayout;
+        }
+    }
+
+    const WebGPUPipelineLayoutCache::PipelineLayoutRequest pipelineLayoutRequest{
+        .label = program->name,
+        .bindGroupLayouts = bindGroupLayouts,
+        .bindGroupLayoutCount = bindGroupLayoutCount,
+    };
+    wgpu::PipelineLayout const& layout{ mPipelineLayoutCache.getOrCreatePipelineLayout(
+            pipelineLayoutRequest) };
+    const WebGPUPipelineCache::ComputePipelineRequest pipelineRequest{
+        .label = program->name,
+        .computeShaderModule = program->computeShaderModule,
+        .pipelineLayout = layout,
+    };
+    wgpu::ComputePipeline const& pipeline{ mPipelineCache.getOrCreateComputePipeline(
+            pipelineRequest) };
+
+    wgpu::CommandEncoder commandEncoder = mQueueManager.getCommandEncoder();
+    wgpu::ComputePassEncoder computePassEncoder = commandEncoder.BeginComputePass();
+    computePassEncoder.SetPipeline(pipeline);
+    for (size_t i = 0; i < bindGroupLayoutCount; i++) {
+        if (program->computeDescriptorSetMask.test(i) &&
+                mCurrentDescriptorSets[i].hasComputeVisibility &&
+                mCurrentDescriptorSets[i].bindGroup) {
+            auto const& binding = mCurrentDescriptorSets[i];
+            computePassEncoder.SetBindGroup(i, binding.bindGroup, binding.offsetCount,
+                    binding.offsets.data());
+        } else {
+            computePassEncoder.SetBindGroup(i, mEmptyBindGroup);
+        }
+    }
+    mSetComputePushConstants.forEachSetBit([&](size_t index) {
+        if (program->pushConstantDescription.canWritePushConstant(
+                    ShaderStage::COMPUTE, static_cast<uint8_t>(index),
+                    mComputePushConstants[index])) {
+            program->pushConstantDescription.setPushConstant(computePassEncoder,
+                    ShaderStage::COMPUTE, static_cast<uint8_t>(index),
+                    mComputePushConstants[index]);
+        }
+    });
+    mSetComputePushConstants.reset();
+    computePassEncoder.DispatchWorkgroups(workGroupCount.x, workGroupCount.y, workGroupCount.z);
+    computePassEncoder.End();
 }
 
 void WebGPUDriver::scissor(Viewport scissor) {
@@ -2643,6 +2738,7 @@ void WebGPUDriver::bindDescriptorSet(Handle<HwDescriptorSet> descriptorSetHandle
     mCurrentDescriptorSets[setIndex] = {
         .bindGroup = wbg,
         .layout = bindGroup->getLayout(),
+        .hasComputeVisibility = bindGroup->hasComputeVisibility(),
         .offsetCount = bindGroup->getEntitiesWithDynamicOffsetsCount(),
         .offsets = std::move(offsets) };
 }

@@ -67,8 +67,8 @@ void ComputeTest::SetUp() {
     commandStream = std::make_unique<CommandStream>(*driver, commandBufferQueue.getCircularBuffer());
 
     if (getBackend() != Backend::VULKAN && getBackend() != Backend::METAL &&
-            getBackend() != Backend::OPENGL) {
-        GTEST_SKIP() << "Compute driver tests currently target Vulkan, Metal, and OpenGL.";
+            getBackend() != Backend::OPENGL && getBackend() != Backend::WEBGPU) {
+        GTEST_SKIP() << "Compute driver tests currently target Vulkan, Metal, OpenGL, and WebGPU.";
     }
 
     // We need at least feature level 2 to run the Compute tests

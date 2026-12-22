@@ -53,9 +53,6 @@ namespace filament::backend {
 
 namespace {
 
-// The SPD Algorithm can make use of up to 12 storage texture attachments
-constexpr uint32_t MAX_MIPMAP_STORAGE_TEXTURES_PER_STAGE = 12u;
-
 constexpr std::array REQUIRED_FEATURES = {
     // Qualcomm 500 and 600 GPUs do not support this so it is not part of core webgpu spec. To
     // support such devices, we will either need Filament to not attempt this, or find another
@@ -681,8 +678,9 @@ wgpu::Device WebGPUPlatform::requestDevice(wgpu::Adapter const& adapter) {
             << "Failed to get limits for WebGPU adapter";
     auto limitsToRequest = REQUIRED_LIMITS;
     limitsToRequest.maxStorageTexturesPerShaderStage =
-            std::min(MAX_MIPMAP_STORAGE_TEXTURES_PER_STAGE,
-                    supportedLimits.maxStorageTexturesPerShaderStage);
+            supportedLimits.maxStorageTexturesPerShaderStage;
+    limitsToRequest.maxStorageBuffersPerShaderStage =
+            supportedLimits.maxStorageBuffersPerShaderStage;
     limitsToRequest.maxImmediateSize = supportedLimits.maxImmediateSize;
     // TODO: request min(adapter maximum, FEATURE_LEVEL_CAPS[FEATURE_LEVEL_3]) for both
     //  maxSamplersPerShaderStage and maxSampledTexturesPerShaderStage. Note that
@@ -692,6 +690,17 @@ wgpu::Device WebGPUPlatform::requestDevice(wgpu::Adapter const& adapter) {
     //  WebGPUDriver::getMaxTextureCount() and getMaxSamplerCount()), and those default to the spec
     //  minimum (16) unless requested here. This matters in particular for external textures, each
     //  of which counts as 4 sampled textures. getFeatureLevel() also depends on these limits.
+    limitsToRequest.maxStorageBufferBindingSize = supportedLimits.maxStorageBufferBindingSize;
+    limitsToRequest.maxBufferSize = supportedLimits.maxBufferSize;
+    limitsToRequest.maxComputeWorkgroupStorageSize =
+            supportedLimits.maxComputeWorkgroupStorageSize;
+    limitsToRequest.maxComputeInvocationsPerWorkgroup =
+            supportedLimits.maxComputeInvocationsPerWorkgroup;
+    limitsToRequest.maxComputeWorkgroupSizeX = supportedLimits.maxComputeWorkgroupSizeX;
+    limitsToRequest.maxComputeWorkgroupSizeY = supportedLimits.maxComputeWorkgroupSizeY;
+    limitsToRequest.maxComputeWorkgroupSizeZ = supportedLimits.maxComputeWorkgroupSizeZ;
+    limitsToRequest.maxComputeWorkgroupsPerDimension =
+            supportedLimits.maxComputeWorkgroupsPerDimension;
     deviceDescriptor.requiredLimits = &limitsToRequest;
 
     deviceDescriptor.SetDeviceLostCallback(wgpu::CallbackMode::AllowSpontaneous,

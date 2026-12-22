@@ -21,6 +21,8 @@
 
 #include "webgpu/WebGPUPushConstantDescription.h"
 
+#include <utils/bitset.h>
+
 #include <webgpu/webgpu_cpp.h>
 
 namespace filament::backend {
@@ -39,6 +41,7 @@ public:
     wgpu::ShaderModule vertexShaderModule = nullptr;
     wgpu::ShaderModule fragmentShaderModule = nullptr;
     wgpu::ShaderModule computeShaderModule = nullptr;
+    utils::bitset8 computeDescriptorSetMask{};
 };
 
 } // namespace filament::backend

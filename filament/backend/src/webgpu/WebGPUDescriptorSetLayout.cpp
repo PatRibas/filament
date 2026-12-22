@@ -318,4 +318,13 @@ wgpu::BindGroupLayout WebGPUDescriptorSetLayout::StorageLayoutCache::getOrCreate
     return layout;
 }
 
+bool WebGPUDescriptorSetLayout::hasComputeVisibility() const {
+    for (auto const& wEntry : mWEntries) {
+        if (wEntry.visibility & wgpu::ShaderStage::Compute) {
+            return true;
+        }
+    }
+    return false;
+}
+
 } // namespace filament::backend

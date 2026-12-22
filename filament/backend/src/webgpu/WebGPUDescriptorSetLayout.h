@@ -71,6 +71,8 @@ public:
 
     [[nodiscard]] bool hasStorageImages() const { return mStorageLayoutCache != nullptr; }
 
+    [[nodiscard]] bool hasComputeVisibility() const;
+
 private:
     std::string mLabel;
     std::vector<wgpu::BindGroupLayoutEntry> mWEntries;

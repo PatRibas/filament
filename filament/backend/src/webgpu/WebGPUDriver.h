@@ -38,6 +38,7 @@
 #include <backend/DriverEnums.h>
 
 #include <utils/FixedCapacityVector.h>
+#include <utils/bitset.h>
 #include <utils/compiler.h>
 
 #include "SpdMipmapGenerator/SpdMipmapGenerator.h"
@@ -146,9 +147,15 @@ private:
         WebGPUProgram* program = nullptr;
     } mPipelineState {};
 
+    std::array<PushConstantVariant, MAX_PUSH_CONSTANT_COUNT> mComputePushConstants{};
+    utils::bitset32 mSetComputePushConstants{};
+    wgpu::BindGroupLayout mEmptyBindGroupLayout = nullptr;
+    wgpu::BindGroup mEmptyBindGroup = nullptr;
+
     struct DescriptorSetBindingInfo{
         wgpu::BindGroup bindGroup;
         wgpu::BindGroupLayout layout;
+        bool hasComputeVisibility = false;
         size_t offsetCount;
         backend::DescriptorSetOffsetArray offsets;
     };

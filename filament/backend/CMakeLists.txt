@@ -797,6 +797,10 @@ if (FILAMENT_BUILD_TESTING)
                 spirv-cross-glsl
                 )
 
+        if (FILAMENT_SUPPORTS_WEBGPU)
+            target_link_libraries(compute_test PRIVATE webgpu_dawn dawncpp_headers)
+        endif()
+
         set_target_properties(compute_test PROPERTIES FOLDER Tests)
     endif()
 

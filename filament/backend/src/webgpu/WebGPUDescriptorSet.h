@@ -47,7 +47,8 @@ public:
 
     WebGPUDescriptorSet(wgpu::BindGroupLayout const&,
             std::vector<WebGPUDescriptorSetLayout::BindGroupEntryInfo> const&,
-            std::shared_ptr<WebGPUDescriptorSetLayout::StorageLayoutCache> storageLayoutCache = nullptr);
+            std::shared_ptr<WebGPUDescriptorSetLayout::StorageLayoutCache> storageLayoutCache = nullptr,
+            bool hasComputeVisibility = false);
     ~WebGPUDescriptorSet();
 
     /**
@@ -87,6 +88,8 @@ public:
 
     [[nodiscard]] wgpu::BindGroupLayout const& getLayout() const { return mLayout; }
 
+    [[nodiscard]] bool hasComputeVisibility() const { return mHasComputeVisibility; }
+
 private:
     wgpu::BindGroupLayout mLayout = nullptr;
     std::shared_ptr<WebGPUDescriptorSetLayout::StorageLayoutCache> mStorageLayoutCache;
@@ -98,6 +101,7 @@ private:
     const size_t mEntriesWithDynamicOffsetsCount;
     // This is created lazily when lockAndReturn is called.
     wgpu::BindGroup mBindGroup = nullptr;
+    bool mHasComputeVisibility = false;
 };
 
 } // namespace filament::backend

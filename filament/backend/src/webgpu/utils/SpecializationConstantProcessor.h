@@ -29,7 +29,8 @@ namespace filament::backend::webgpuutils {
 // initializers of matching @id(n) override declarations. Constants absent from this shader stage
 // are ignored. The WebGPU backend uses this instead of native pipeline override constants.
 utils::CString specializeShaderSource(std::string_view source,
-        Program::SpecializationConstantsInfo const& specializationConstants);
+        Program::SpecializationConstantsInfo const& specializationConstants,
+        math::uint3 computeGroupSize = { 0, 0, 0 });
 
 } // namespace filament::backend::webgpuutils
 

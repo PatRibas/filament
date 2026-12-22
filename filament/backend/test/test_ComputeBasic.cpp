@@ -77,6 +77,15 @@ Program createComputeProgram(const char* shaderSource, Backend backend = Backend
         return program;
     }
 
+    if (backend == Backend::WEBGPU) {
+        std::string wgsl;
+        filamat::GLSLPostProcessor::spirvToWgsl(&spirv, &wgsl);
+        Program program;
+        program.shaderLanguage(ShaderLanguage::WGSL);
+        program.shader(ShaderStage::COMPUTE, wgsl.data(), wgsl.size() + 1);
+        return program;
+    }
+
     if (backend == Backend::OPENGL) {
         spirv_cross::CompilerGLSL glslCompiler(spirv);
         spirv_cross::CompilerGLSL::Options options;

@@ -173,6 +173,29 @@ wgpu::RenderPipeline const& WebGPUPipelineCache::getOrCreateRenderPipeline(
     return iterator.value().pipeline;
 }
 
+wgpu::ComputePipeline const& WebGPUPipelineCache::getOrCreateComputePipeline(
+        ComputePipelineRequest const& request) {
+    ComputePipelineKey const key{
+        .computeShaderModuleHandle =
+                request.computeShaderModule ? request.computeShaderModule.Get() : nullptr,
+        .pipelineLayoutHandle = request.pipelineLayout ? request.pipelineLayout.Get() : nullptr,
+    };
+    if (auto iterator{ mComputePipelines.find(key) }; iterator != mComputePipelines.end()) {
+        ComputePipelineCacheEntry& entry{ iterator.value() };
+        entry.lastUsedFrameCount = mFrameCount;
+        return entry.pipeline;
+    }
+    const wgpu::ComputePipeline pipeline{ createComputePipeline(request) };
+    return mComputePipelines
+            .emplace(key,
+                    ComputePipelineCacheEntry{
+                        .pipeline = pipeline,
+                        .lastUsedFrameCount = mFrameCount,
+                    })
+            .first.value()
+            .pipeline;
+}
+
 void WebGPUPipelineCache::onFrameEnd() {
     ++mFrameCount;
     removeExpiredPipelines();
@@ -420,6 +443,25 @@ wgpu::RenderPipeline WebGPUPipelineCache::createRenderPipeline(
     return pipeline;
 }
 
+wgpu::ComputePipeline WebGPUPipelineCache::createComputePipeline(
+        ComputePipelineRequest const& request) {
+    assert_invariant(request.computeShaderModule);
+    const wgpu::ComputePipelineDescriptor pipelineDescriptor{
+        .label = wgpu::StringView(request.label.c_str_safe()),
+        .layout = request.pipelineLayout,
+        .compute = {
+            .module = request.computeShaderModule,
+            .entryPoint = "main",
+            .constantCount = 0,
+            .constants = nullptr,
+        },
+    };
+    const wgpu::ComputePipeline pipeline{ mDevice.CreateComputePipeline(&pipelineDescriptor) };
+    FILAMENT_CHECK_POSTCONDITION(pipeline)
+            << "Failed to create compute pipeline for " << pipelineDescriptor.label;
+    return pipeline;
+}
+
 bool WebGPUPipelineCache::RenderPipelineKeyEqual::operator()(RenderPipelineKey const& key1,
         RenderPipelineKey const& key2) const {
     return 0 == memcmp(reinterpret_cast<void const*>(&key1), reinterpret_cast<void const*>(&key2),
@@ -428,18 +470,18 @@ bool WebGPUPipelineCache::RenderPipelineKeyEqual::operator()(RenderPipelineKey c
 
 void WebGPUPipelineCache::removeExpiredPipelines() {
     FWGPU_SYSTRACE_SCOPE();
-    using Iterator = decltype(mRenderPipelines)::const_iterator;
-    for (Iterator iterator{ mRenderPipelines.begin() }; iterator != mRenderPipelines.end();) {
-        RenderPipelineCacheEntry const& entry{ iterator.value() };
-        if (mFrameCount > (entry.lastUsedFrameCount +
-                                  FILAMENT_WEBGPU_RENDER_PIPELINE_EXPIRATION_IN_FRAME_COUNT)) {
-            // pipeline expired...
-            iterator = mRenderPipelines.erase(iterator);
-        } else {
-            // pipeline not yet expired...
-            ++iterator;
+    auto eraseExpired = [this](auto& cache) {
+        for (auto it = cache.begin(); it != cache.end();) {
+            if (mFrameCount > (it.value().lastUsedFrameCount +
+                                      FILAMENT_WEBGPU_RENDER_PIPELINE_EXPIRATION_IN_FRAME_COUNT)) {
+                it = cache.erase(it);
+            } else {
+                ++it;
+            }
         }
-    }
+    };
+    eraseExpired(mRenderPipelines);
+    eraseExpired(mComputePipelines);
 }
 
 }  //namespace filament::backend

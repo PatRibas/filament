@@ -33,6 +33,7 @@
 
 #include <array>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <limits>
 #include <sstream>
@@ -77,7 +78,8 @@ namespace {
     utils::CString const specializedSource = webgpuutils::specializeShaderSource(
             std::string_view(reinterpret_cast<const char*>(sourceBytes.data()),
                     sourceBytes.size() - 1),
-            program.getSpecializationConstants());
+            program.getSpecializationConstants(),
+            stage == ShaderStage::COMPUTE ? program.getComputeGroupSize() : math::uint3{ 0, 0, 0 });
     wgpu::ShaderSourceWGSL wgslDescriptor{};
     wgslDescriptor.code = wgpu::StringView(specializedSource.data(), specializedSource.size());
     const wgpu::ShaderModuleDescriptor descriptor{
@@ -170,6 +172,41 @@ WebGPUProgram::WebGPUProgram(wgpu::Device const& device, Program const& program)
     vertexShaderModule = createShaderModule(device, program, ShaderStage::VERTEX);
     fragmentShaderModule = createShaderModule(device, program, ShaderStage::FRAGMENT);
     computeShaderModule = createShaderModule(device, program, ShaderStage::COMPUTE);
+    if (computeShaderModule) {
+        for (auto const& layoutBinding : program.getDescriptorSetLayouts()) {
+            if (layoutBinding.set >= MAX_DESCRIPTOR_SET_COUNT) {
+                continue;
+            }
+            for (auto const& d : layoutBinding.layout.descriptors) {
+                if (any(d.stageFlags & ShaderStageFlags::COMPUTE)) {
+                    computeDescriptorSetMask.set(layoutBinding.set);
+                    break;
+                }
+            }
+        }
+        auto const& bindings = program.getDescriptorBindings();
+        for (size_t set = 0; set < MAX_DESCRIPTOR_SET_COUNT; set++) {
+            if (!bindings[set].empty()) {
+                computeDescriptorSetMask.set(set);
+            }
+        }
+        if (computeDescriptorSetMask.none()) {
+            auto const& computeBytes =
+                    program.getShadersSource()[static_cast<size_t>(ShaderStage::COMPUTE)];
+            if (!computeBytes.empty()) {
+                std::string_view const wgslView(
+                        reinterpret_cast<const char*>(computeBytes.data()),
+                        computeBytes.size() - 1);
+                for (size_t set = 0; set < MAX_DESCRIPTOR_SET_COUNT; set++) {
+                    char groupAttr[16];
+                    snprintf(groupAttr, sizeof(groupAttr), "@group(%zu)", set);
+                    if (wgslView.find(groupAttr) != std::string_view::npos) {
+                        computeDescriptorSetMask.set(set);
+                    }
+                }
+            }
+        }
+    }
 }
 
 }// namespace filament::backend

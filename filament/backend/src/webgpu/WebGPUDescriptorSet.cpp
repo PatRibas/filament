@@ -47,11 +47,13 @@ constexpr uint8_t INVALID_INDEX = WebGPUDescriptorSet::MAX_WEBGPU_BINDINGS_PER_S
 // to the internal entry array index. This prepares the object to be populated with resources.
 WebGPUDescriptorSet::WebGPUDescriptorSet(wgpu::BindGroupLayout const& layout,
         std::vector<WebGPUDescriptorSetLayout::BindGroupEntryInfo> const& bindGroupEntries,
-        std::shared_ptr<WebGPUDescriptorSetLayout::StorageLayoutCache> storageLayoutCache)
+        std::shared_ptr<WebGPUDescriptorSetLayout::StorageLayoutCache> storageLayoutCache,
+        bool const hasComputeVisibility)
     : mLayout{ layout },
       mStorageLayoutCache{ std::move(storageLayoutCache) },
       mEntriesWithDynamicOffsetsCount{ static_cast<size_t>(std::count_if(bindGroupEntries.begin(),
-              bindGroupEntries.end(), [](auto const& entry) { return entry.hasDynamicOffset; })) } {
+              bindGroupEntries.end(), [](auto const& entry) { return entry.hasDynamicOffset; })) },
+      mHasComputeVisibility{ hasComputeVisibility } {
 
     mEntries.resize(bindGroupEntries.size());
     for (size_t i = 0; i < bindGroupEntries.size(); ++i) {

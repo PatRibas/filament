@@ -61,6 +61,12 @@ public:
         wgpu::TextureFormat const* colorFormats;
     };
 
+    struct ComputePipelineRequest final {
+        utils::CString const& label;
+        wgpu::ShaderModule const& computeShaderModule;
+        wgpu::PipelineLayout const& pipelineLayout;
+    };
+
     explicit WebGPUPipelineCache(wgpu::Device const&);
     WebGPUPipelineCache(WebGPUPipelineCache const&) = delete;
     WebGPUPipelineCache(WebGPUPipelineCache const&&) = delete;
@@ -69,6 +75,9 @@ public:
 
     [[nodiscard]] wgpu::RenderPipeline const& getOrCreateRenderPipeline(
             RenderPipelineRequest const&);
+
+    [[nodiscard]] wgpu::ComputePipeline const& getOrCreateComputePipeline(
+            ComputePipelineRequest const&);
 
     /**
      * Should be called at the end of each frame to perform cache maintenance.
@@ -147,9 +156,27 @@ private:
         uint64_t lastUsedFrameCount{ 0 };
     };
 
+    struct ComputePipelineKey final {
+        WGPUShaderModule computeShaderModuleHandle{ nullptr };
+        WGPUPipelineLayout pipelineLayoutHandle{ nullptr };
+        bool operator==(ComputePipelineKey const& rhs) const noexcept = default;
+    };
+#if !defined(__EMSCRIPTEN__)
+    static_assert(sizeof(ComputePipelineKey) == 16,
+            "ComputePipelineKey must not have implicit padding.");
+#endif
+    static_assert(std::is_trivially_copyable<ComputePipelineKey>::value,
+            "ComputePipelineKey must be a trivially copyable POD for fast hashing.");
+
+    struct ComputePipelineCacheEntry final {
+        wgpu::ComputePipeline pipeline{ nullptr };
+        uint64_t lastUsedFrameCount{ 0 };
+    };
+
     static void populateKey(RenderPipelineRequest const&, RenderPipelineKey& outKey);
 
     [[nodiscard]] wgpu::RenderPipeline createRenderPipeline(RenderPipelineRequest const&);
+    [[nodiscard]] wgpu::ComputePipeline createComputePipeline(ComputePipelineRequest const&);
 
     void removeExpiredPipelines();
 
@@ -157,6 +184,9 @@ private:
     tsl::robin_map<RenderPipelineKey, RenderPipelineCacheEntry,
             utils::hash::MurmurHashFn<RenderPipelineKey>, RenderPipelineKeyEqual>
             mRenderPipelines{};
+    tsl::robin_map<ComputePipelineKey, ComputePipelineCacheEntry,
+            utils::hash::MurmurHashFn<ComputePipelineKey>>
+            mComputePipelines{};
     uint64_t mFrameCount{ 0 };
 };
 

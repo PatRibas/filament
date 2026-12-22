@@ -85,4 +85,28 @@ TEST(WebGPUSpecializationConstantProcessor, MatchesMultiDigitIdsExactly) {
             "@id(18) override directional : bool = true;");
 }
 
+TEST(WebGPUSpecializationConstantProcessor, SpecializesUint32AndComputeGroupSize) {
+    Program::SpecializationConstantsInfo constants =
+            Program::SpecializationConstantsInfo::with_capacity(1);
+    constants.push_back(uint32_t{ 42u });
+
+    constexpr std::string_view source = R"(
+        @id(0) override count : u32 = 1u;
+        @id(65533) override wg_x : u32 = 1u;
+        @id(65534) override wg_y : u32 = 1u;
+        @id(65535) override wg_z : u32;
+    )";
+    utils::CString const specialized =
+            specializeShaderSource(source, constants, math::uint3{ 16u, 8u, 2u });
+    std::string_view const specializedView{ specialized };
+
+    EXPECT_NE(specializedView.find("@id(0) override count : u32 = 42u;"), std::string_view::npos);
+    EXPECT_NE(specializedView.find("@id(65533) override wg_x : u32 = 16u;"),
+            std::string_view::npos);
+    EXPECT_NE(specializedView.find("@id(65534) override wg_y : u32 = 8u;"),
+            std::string_view::npos);
+    EXPECT_NE(specializedView.find("@id(65535) override wg_z : u32 = 2u;"),
+            std::string_view::npos);
+}
+
 } // namespace filament::backend::webgpuutils

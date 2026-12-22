@@ -33,7 +33,17 @@ public:
     void setPushConstant(const wgpu::RenderPassEncoder& renderPassEncoder, ShaderStage stage,
             uint8_t index, PushConstantVariant value);
 
+    void setPushConstant(const wgpu::ComputePassEncoder& computePassEncoder, ShaderStage stage,
+            uint8_t index, PushConstantVariant value);
+
+    [[nodiscard]] bool canWritePushConstant(ShaderStage stage, uint8_t index,
+            PushConstantVariant const& value) const noexcept;
+
 private:
+    template <typename Encoder>
+    void setPassPushConstant(Encoder const& passEncoder, ShaderStage stage, uint8_t index,
+            PushConstantVariant const& value);
+
     static constexpr uint32_t ENTRY_SIZE = sizeof(uint32_t);
 
     struct ConstantDescription {
