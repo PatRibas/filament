@@ -423,6 +423,7 @@ void WebGPUDriver::destroyDescriptorSet(Handle<HwDescriptorSet> descriptorSetHan
                     bindGroup->getBindGroup().Get() == mCurrentDescriptorSets[i].bindGroup.Get()) {
                 // Clear this from our current entries
                 mCurrentDescriptorSets[i].bindGroup = nullptr;
+                mCurrentDescriptorSets[i].layout = nullptr;
                 mCurrentDescriptorSets[i].offsets.clear();
                 mCurrentDescriptorSets[i].offsetCount = 0;
             }
@@ -927,7 +928,7 @@ void WebGPUDriver::createDescriptorSetR(Handle<HwDescriptorSet> descriptorSetHan
     FWGPU_SYSTRACE_SCOPE();
     auto layout = handleCast<WebGPUDescriptorSetLayout>(descriptorSetLayoutHandle);
     constructHandle<WebGPUDescriptorSet>(descriptorSetHandle, layout->getLayout(),
-            layout->getBindGroupEntries());
+            layout->getBindGroupEntries(), layout->getStorageLayoutCache());
     setDebugTag(descriptorSetHandle.getId(), std::move(tag));
 }
 
@@ -1067,7 +1068,23 @@ bool WebGPUDriver::isTextureFormatSupported(const TextureFormat format) {
 }
 
 bool WebGPUDriver::isImageFormatSupported(const TextureFormat format) {
-    return false;
+    switch (format) {
+        case TextureFormat::RGB8:
+        case TextureFormat::RGB8_SNORM:
+        case TextureFormat::RGB8UI:
+        case TextureFormat::RGB8I:
+        case TextureFormat::RGB16F:
+        case TextureFormat::RGB16UI:
+        case TextureFormat::RGB16I:
+        case TextureFormat::RGB32F:
+        case TextureFormat::RGB32UI:
+        case TextureFormat::RGB32I:
+            // Three-component formats are emulated with four-component formats in WebGPU,
+            // which is not compatible with storage image load/store.
+            return false;
+        default:
+            return isFormatStorageCompatible(toWGPUTextureFormat(format), mDevice);
+    }
 }
 
 bool WebGPUDriver::isTextureSwizzleSupported() {
@@ -2343,8 +2360,11 @@ void WebGPUDriver::bindPipeline(PipelineState const& pipelineState) {
         if (!handle) {
             continue;
         }
+        const auto setLayout{ handleCast<WebGPUDescriptorSetLayout>(handle) };
         bindGroupLayouts[bindGroupLayoutCount++] =
-                handleCast<WebGPUDescriptorSetLayout>(handle)->getLayout();
+                (setLayout->hasStorageImages() && mCurrentDescriptorSets[i].layout)
+                        ? mCurrentDescriptorSets[i].layout
+                        : setLayout->getLayout();
     }
     const WebGPUPipelineLayoutCache::PipelineLayoutRequest pipelineLayoutRequest{
         .label = program->name,
@@ -2556,39 +2576,56 @@ void WebGPUDriver::updateDescriptorSetTexture(Handle<HwDescriptorSet> descriptor
         const backend::descriptor_binding_t binding, Handle<HwTexture> textureHandle,
         const SamplerParams params) {
     FWGPU_SYSTRACE_SCOPE();
+    if (UTILS_VERY_UNLIKELY(binding >= MAX_DESCRIPTOR_COUNT)) {
+        return;
+    }
     auto bindGroup = handleCast<WebGPUDescriptorSet>(descriptorSetHandle);
     auto texture = handleCast<WebGPUTexture>(textureHandle);
+    const uint32_t tBinding = static_cast<uint32_t>(binding * 2);
+    if (!texture || !texture->getTexture() || bindGroup->getIsLocked() ||
+            !bindGroup->hasBinding(tBinding)) {
+        return;
+    }
 
-    if (!bindGroup->getIsLocked()) {
-        // Dawn will cache duplicate samplers, so we don't strictly need to maintain a cache here.
-        const auto sampler = makeSampler(params);
+    if (bindGroup->isStorageImageBinding(tBinding)) {
+        bindGroup->updateStorageTextureFormat(tBinding, texture->getTexture().GetFormat());
         wgpu::BindGroupEntry tEntry{
-            .binding = static_cast<uint32_t>(binding * 2),
-            .textureView = texture->getDefaultTextureView() };
+            .binding = tBinding,
+            .textureView = texture->makeStorageTextureView() };
         bindGroup->addEntry(tEntry.binding, std::move(tEntry));
+        return;
+    }
+    // Dawn will cache duplicate samplers, so we don't strictly need to maintain a cache here.
+    const auto sampler = makeSampler(params);
+    wgpu::BindGroupEntry tEntry{
+        .binding = tBinding,
+        .textureView = texture->getDefaultTextureView() };
+    bindGroup->addEntry(tEntry.binding, std::move(tEntry));
 
+    const uint32_t sBinding = static_cast<uint32_t>(binding * 2 + 1);
+    if (bindGroup->hasBinding(sBinding)) {
         wgpu::BindGroupEntry sEntry{
-            .binding = static_cast<uint32_t>(binding * 2 + 1),
+            .binding = sBinding,
             .sampler = sampler };
         bindGroup->addEntry(sEntry.binding, std::move(sEntry));
-#if FWGPU_ENABLED(FWGPU_DEBUG_BIND_GROUPS)
-        FWGPU_LOGD << "updateDescriptorSetTexture:";
-        FWGPU_LOGD << "  wgpu::BindGroupLayout handle: " << bindGroup->getLayout().Get();
-        FWGPU_LOGD << "  texture: binding:" << tEntry.binding
-                   << " wgpu handle:" << texture->getTexture().Get()
-                   << " " << webGPUTextureToString(texture->getTexture())
-                   << " " << webGPUPrintableToString(texture->getAspect());
-        FWGPU_LOGD << "  sampler: binding:" << sEntry.binding
-                   << " filterMag:" << filamentSamplerMagFilterToString(params.filterMag)
-                   << " filterMin:" << filamentSamplerMinFilterToString(params.filterMin)
-                   << " wrapS:" << filamentSamplerWrapModeToString(params.wrapS)
-                   << " wrapT:" << filamentSamplerWrapModeToString(params.wrapT)
-                   << " wrapR:" << filamentSamplerWrapModeToString(params.wrapR)
-                   << " anisotropyLog2:" << +params.anisotropyLog2
-                   << " compareMode:" << filamentSamplerCompareModeToString(params.compareMode)
-                   << " compareFunc:" << filamentSamplerCompareFuncToString(params.compareFunc);
-#endif
     }
+#if FWGPU_ENABLED(FWGPU_DEBUG_BIND_GROUPS)
+    FWGPU_LOGD << "updateDescriptorSetTexture:";
+    FWGPU_LOGD << "  wgpu::BindGroupLayout handle: " << bindGroup->getLayout().Get();
+    FWGPU_LOGD << "  texture: binding:" << tEntry.binding
+               << " wgpu handle:" << texture->getTexture().Get()
+               << " " << webGPUTextureToString(texture->getTexture())
+               << " " << webGPUPrintableToString(texture->getAspect());
+    FWGPU_LOGD << "  sampler: binding:" << sBinding
+               << " filterMag:" << filamentSamplerMagFilterToString(params.filterMag)
+               << " filterMin:" << filamentSamplerMinFilterToString(params.filterMin)
+               << " wrapS:" << filamentSamplerWrapModeToString(params.wrapS)
+               << " wrapT:" << filamentSamplerWrapModeToString(params.wrapT)
+               << " wrapR:" << filamentSamplerWrapModeToString(params.wrapR)
+               << " anisotropyLog2:" << +params.anisotropyLog2
+               << " compareMode:" << filamentSamplerCompareModeToString(params.compareMode)
+               << " compareFunc:" << filamentSamplerCompareFuncToString(params.compareFunc);
+#endif
 }
 
 void WebGPUDriver::bindDescriptorSet(Handle<HwDescriptorSet> descriptorSetHandle,
@@ -2605,6 +2642,7 @@ void WebGPUDriver::bindDescriptorSet(Handle<HwDescriptorSet> descriptorSetHandle
 
     mCurrentDescriptorSets[setIndex] = {
         .bindGroup = wbg,
+        .layout = bindGroup->getLayout(),
         .offsetCount = bindGroup->getEntitiesWithDynamicOffsetsCount(),
         .offsets = std::move(offsets) };
 }

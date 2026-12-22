@@ -73,6 +73,8 @@ public:
     [[nodiscard]] wgpu::TextureView makeAttachmentTextureView(uint8_t mipLevel, uint32_t arrayLayer,
             uint32_t layerCount);
 
+    [[nodiscard]] wgpu::TextureView makeStorageTextureView() const;
+
     [[nodiscard]] wgpu::TextureViewDimension getViewDimension() const { return mDimension; }
     [[nodiscard]] wgpu::TextureFormat getViewFormat() const { return mViewFormat; }
     [[nodiscard]] wgpu::TextureUsage getUsage() const { return mWebGPUUsage; }
@@ -138,6 +140,7 @@ private:
     uint32_t mDefaultMipLevel = 0;
     uint32_t mDefaultBaseArrayLayer = 0;
     wgpu::TextureView mDefaultTextureView = nullptr;
+    mutable wgpu::TextureView mStorageTextureView = nullptr;
     // At the time of writing this, WebGPU only supported 4 samples in a multi-sampled texture.
     // If that has changed, then consider updating the implementation to have a map of msaa textures
     // by sampleCount or something like that.

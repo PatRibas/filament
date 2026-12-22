@@ -24,6 +24,9 @@
 #include <webgpu/webgpu_cpp.h>
 
 #include <cstdint>
+#include <memory>
+#include <string>
+#include <utility>
 #include <vector>
 
 namespace filament::backend {
@@ -39,6 +42,18 @@ public:
         uint8_t binding = 0;
         bool hasDynamicOffset = false;
         bool isStorageBuffer = false;
+        bool isStorageImage = false;
+    };
+
+    struct StorageLayoutCache final {
+        using FormatOverrides = std::vector<std::pair<uint32_t, wgpu::TextureFormat>>;
+        std::string baseLabel;
+        std::vector<wgpu::BindGroupLayoutEntry> baseEntries;
+        wgpu::BindGroupLayout defaultLayout = nullptr;
+        std::vector<std::pair<FormatOverrides, wgpu::BindGroupLayout>> specializedLayouts;
+
+        [[nodiscard]] wgpu::BindGroupLayout getOrCreateLayout(
+                wgpu::Device const& device, FormatOverrides const& overrides);
     };
 
     WebGPUDescriptorSetLayout(DescriptorSetLayout const&, wgpu::Device const&);
@@ -50,9 +65,18 @@ public:
         return mBindGroupEntries;
     }
 
+    [[nodiscard]] std::shared_ptr<StorageLayoutCache> const& getStorageLayoutCache() const {
+        return mStorageLayoutCache;
+    }
+
+    [[nodiscard]] bool hasStorageImages() const { return mStorageLayoutCache != nullptr; }
+
 private:
+    std::string mLabel;
+    std::vector<wgpu::BindGroupLayoutEntry> mWEntries;
     std::vector<BindGroupEntryInfo> mBindGroupEntries;
     wgpu::BindGroupLayout mLayout = nullptr;
+    std::shared_ptr<StorageLayoutCache> mStorageLayoutCache;
 };
 
 } // namespace filament::backend

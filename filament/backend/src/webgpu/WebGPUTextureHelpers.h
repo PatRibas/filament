@@ -553,13 +553,11 @@ namespace filament::backend {
  */
 [[nodiscard]] constexpr bool isFormatStorageCompatible(const wgpu::TextureFormat format) {
     switch (format) {
-        // List of formats that support storage binding
+        // Formats guaranteed to support storage binding across all WebGPU devices (including
+        // compatibility mode).
         case wgpu::TextureFormat::R32Float:
         case wgpu::TextureFormat::R32Sint:
         case wgpu::TextureFormat::R32Uint:
-        case wgpu::TextureFormat::RG32Float:
-        case wgpu::TextureFormat::RG32Sint:
-        case wgpu::TextureFormat::RG32Uint:
         case wgpu::TextureFormat::RGBA16Float:
         case wgpu::TextureFormat::RGBA16Sint:
         case wgpu::TextureFormat::RGBA16Uint:
@@ -572,8 +570,50 @@ namespace filament::backend {
         case wgpu::TextureFormat::RGBA8Sint:
             return true;
         default:
-            // All other formats, including packed floats (RG11B10Ufloat),
-            // depth/stencil, and sRGB formats do not support storage.
+            return false;
+    }
+}
+
+[[nodiscard]] inline bool isFormatStorageCompatible(
+        const wgpu::TextureFormat format, wgpu::Device const& device) {
+    if (isFormatStorageCompatible(format)) {
+        return true;
+    }
+    if (!device) {
+        return false;
+    }
+    switch (format) {
+        case wgpu::TextureFormat::RG32Float:
+        case wgpu::TextureFormat::RG32Sint:
+        case wgpu::TextureFormat::RG32Uint:
+            return device.HasFeature(wgpu::FeatureName::CoreFeaturesAndLimits);
+#if !defined(__EMSCRIPTEN__)
+        case wgpu::TextureFormat::R8Unorm:
+        case wgpu::TextureFormat::R8Snorm:
+        case wgpu::TextureFormat::R8Uint:
+        case wgpu::TextureFormat::R8Sint:
+        case wgpu::TextureFormat::RG8Unorm:
+        case wgpu::TextureFormat::RG8Snorm:
+        case wgpu::TextureFormat::RG8Uint:
+        case wgpu::TextureFormat::RG8Sint:
+        case wgpu::TextureFormat::R16Unorm:
+        case wgpu::TextureFormat::R16Snorm:
+        case wgpu::TextureFormat::R16Uint:
+        case wgpu::TextureFormat::R16Sint:
+        case wgpu::TextureFormat::R16Float:
+        case wgpu::TextureFormat::RG16Unorm:
+        case wgpu::TextureFormat::RG16Snorm:
+        case wgpu::TextureFormat::RG16Uint:
+        case wgpu::TextureFormat::RG16Sint:
+        case wgpu::TextureFormat::RG16Float:
+        case wgpu::TextureFormat::RGBA16Unorm:
+        case wgpu::TextureFormat::RGBA16Snorm:
+        case wgpu::TextureFormat::RGB10A2Uint:
+        case wgpu::TextureFormat::RGB10A2Unorm:
+        case wgpu::TextureFormat::RG11B10Ufloat:
+            return device.HasFeature(wgpu::FeatureName::TextureFormatsTier1);
+#endif
+        default:
             return false;
     }
 }
@@ -625,6 +665,9 @@ namespace filament::backend {
     }
     if (any(TextureUsage::SAMPLEABLE & fUsage)) {
         retUsage |= wgpu::TextureUsage::TextureBinding;
+    }
+    if (any(TextureUsage::STORAGE & fUsage)) {
+        retUsage |= wgpu::TextureUsage::StorageBinding;
     }
     // if needsComputeStorageSupport we need to read and write to the texture in a shader and thus
     // require CopySrc, CopyDst, TextureBinding, & StorageBinding

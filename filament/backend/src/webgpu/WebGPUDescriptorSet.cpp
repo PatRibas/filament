@@ -46,17 +46,23 @@ constexpr uint8_t INVALID_INDEX = WebGPUDescriptorSet::MAX_WEBGPU_BINDINGS_PER_S
 // It pre-allocates space for the bind group entries and sets up a mapping from binding index
 // to the internal entry array index. This prepares the object to be populated with resources.
 WebGPUDescriptorSet::WebGPUDescriptorSet(wgpu::BindGroupLayout const& layout,
-        std::vector<WebGPUDescriptorSetLayout::BindGroupEntryInfo> const& bindGroupEntries)
+        std::vector<WebGPUDescriptorSetLayout::BindGroupEntryInfo> const& bindGroupEntries,
+        std::shared_ptr<WebGPUDescriptorSetLayout::StorageLayoutCache> storageLayoutCache)
     : mLayout{ layout },
+      mStorageLayoutCache{ std::move(storageLayoutCache) },
       mEntriesWithDynamicOffsetsCount{ static_cast<size_t>(std::count_if(bindGroupEntries.begin(),
               bindGroupEntries.end(), [](auto const& entry) { return entry.hasDynamicOffset; })) } {
 
     mEntries.resize(bindGroupEntries.size());
     for (size_t i = 0; i < bindGroupEntries.size(); ++i) {
         mEntries[i].binding = bindGroupEntries[i].binding;
-        if (bindGroupEntries[i].binding < MAX_WEBGPU_BINDINGS_PER_SET &&
-                bindGroupEntries[i].isStorageBuffer) {
-            mIsStorageBufferByBinding.set(bindGroupEntries[i].binding);
+        if (bindGroupEntries[i].binding < MAX_WEBGPU_BINDINGS_PER_SET) {
+            if (bindGroupEntries[i].isStorageBuffer) {
+                mIsStorageBufferByBinding.set(bindGroupEntries[i].binding);
+            }
+            if (bindGroupEntries[i].isStorageImage) {
+                mIsStorageImageByBinding.set(bindGroupEntries[i].binding);
+            }
         }
     }
 
@@ -78,6 +84,23 @@ bool WebGPUDescriptorSet::isStorageBufferBinding(const unsigned int index) const
     return index < MAX_WEBGPU_BINDINGS_PER_SET && mIsStorageBufferByBinding.test(index);
 }
 
+bool WebGPUDescriptorSet::isStorageImageBinding(const unsigned int index) const {
+    return index < MAX_WEBGPU_BINDINGS_PER_SET && mIsStorageImageByBinding.test(index);
+}
+
+void WebGPUDescriptorSet::updateStorageTextureFormat(
+        uint32_t const binding, wgpu::TextureFormat const format) {
+    if (mBindGroup || !mStorageLayoutCache) {
+        return;
+    }
+    auto it = std::lower_bound(mStorageTextureFormats.begin(), mStorageTextureFormats.end(),
+            binding, [](auto const& entry, uint32_t b) { return entry.first < b; });
+    if (it != mStorageTextureFormats.end() && it->first == binding) {
+        it->second = format;
+    } else {
+        mStorageTextureFormats.emplace(it, binding, format);
+    }
+}
 void WebGPUDescriptorSet::addEntry(const unsigned int index, wgpu::BindGroupEntry&& entry) {
     if (mBindGroup) {
         // The bind group has already been created, so we can't add new entries.
@@ -101,6 +124,9 @@ void WebGPUDescriptorSet::addEntry(const unsigned int index, wgpu::BindGroupEntr
 wgpu::BindGroup WebGPUDescriptorSet::lockAndReturn(wgpu::Device const& device) {
     if (mBindGroup) {
         return mBindGroup;
+    }
+    if (mStorageLayoutCache && !mStorageTextureFormats.empty()) {
+        mLayout = mStorageLayoutCache->getOrCreateLayout(device, mStorageTextureFormats);
     }
     // TODO label? Should we just copy layout label?
     const wgpu::BindGroupDescriptor descriptor{
@@ -135,7 +161,9 @@ wgpu::BindGroup WebGPUDescriptorSet::lockAndReturn(wgpu::Device const& device) {
         }
     }
 #endif
-    mLayout = nullptr;
+    mStorageLayoutCache.reset();
+    mStorageTextureFormats.clear();
+    mStorageTextureFormats.shrink_to_fit();
     mEntries.clear();
     mEntries.shrink_to_fit();
     return mBindGroup;

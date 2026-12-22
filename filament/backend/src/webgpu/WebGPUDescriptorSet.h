@@ -28,6 +28,8 @@
 #include <array>
 #include <bitset>
 #include <cstdint>
+#include <memory>
+#include <utility>
 #include <vector>
 
 namespace filament::backend {
@@ -44,7 +46,8 @@ public:
     static constexpr size_t MAX_WEBGPU_BINDINGS_PER_SET = 2 * MAX_DESCRIPTOR_COUNT;
 
     WebGPUDescriptorSet(wgpu::BindGroupLayout const&,
-            std::vector<WebGPUDescriptorSetLayout::BindGroupEntryInfo> const&);
+            std::vector<WebGPUDescriptorSetLayout::BindGroupEntryInfo> const&,
+            std::shared_ptr<WebGPUDescriptorSetLayout::StorageLayoutCache> storageLayoutCache = nullptr);
     ~WebGPUDescriptorSet();
 
     /**
@@ -57,6 +60,9 @@ public:
 
     [[nodiscard]] bool hasBinding(unsigned int index) const;
     [[nodiscard]] bool isStorageBufferBinding(unsigned int index) const;
+    [[nodiscard]] bool isStorageImageBinding(unsigned int index) const;
+
+    void updateStorageTextureFormat(uint32_t binding, wgpu::TextureFormat format);
 
     /**
      * Finalizes the descriptor set by creating the wgpu::BindGroup. After this call, the
@@ -79,14 +85,15 @@ public:
      */
     [[nodiscard]] wgpu::BindGroup const& getBindGroup() const { return mBindGroup; }
 
-#if FWGPU_ENABLED(FWGPU_DEBUG_BIND_GROUPS)
     [[nodiscard]] wgpu::BindGroupLayout const& getLayout() const { return mLayout; }
-#endif
 
 private:
     wgpu::BindGroupLayout mLayout = nullptr;
+    std::shared_ptr<WebGPUDescriptorSetLayout::StorageLayoutCache> mStorageLayoutCache;
+    WebGPUDescriptorSetLayout::StorageLayoutCache::FormatOverrides mStorageTextureFormats;
     std::array<uint8_t, MAX_WEBGPU_BINDINGS_PER_SET> mEntryIndexByBinding{};
     std::bitset<MAX_WEBGPU_BINDINGS_PER_SET> mIsStorageBufferByBinding{};
+    std::bitset<MAX_WEBGPU_BINDINGS_PER_SET> mIsStorageImageByBinding{};
     std::vector<wgpu::BindGroupEntry> mEntries;
     const size_t mEntriesWithDynamicOffsetsCount;
     // This is created lazily when lockAndReturn is called.

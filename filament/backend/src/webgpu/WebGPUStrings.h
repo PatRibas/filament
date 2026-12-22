@@ -355,20 +355,30 @@ template<typename WebGPUPrintable>
     return "UNKNOWN/UNHANDLED"; // should not be possible
 }
 
-[[nodiscard]] constexpr std::string_view filamentDescriptorFlagsToString(const DescriptorFlags flags) {
+[[nodiscard]] inline std::string filamentDescriptorFlagsToString(const DescriptorFlags flags) {
     if (flags == DescriptorFlags::NONE) {
         return "NONE";
     }
-    if (flags == DescriptorFlags::DYNAMIC_OFFSET) {
-        return "DYNAMIC_OFFSET";
+    std::string out;
+    auto append = [&out](std::string_view label) {
+        if (!out.empty()) {
+            out += " | ";
+        }
+        out += label;
+    };
+    if (any(flags & DescriptorFlags::DYNAMIC_OFFSET)) {
+        append("DYNAMIC_OFFSET");
     }
-    if (flags == DescriptorFlags::UNFILTERABLE) {
-        return "UNFILTERABLE";
+    if (any(flags & DescriptorFlags::UNFILTERABLE)) {
+        append("UNFILTERABLE");
     }
-    if (flags == (DescriptorFlags::DYNAMIC_OFFSET | DescriptorFlags::UNFILTERABLE)) {
-        return "DYNAMIC_OFFSET | UNFILTERABLE";
+    if (any(flags & DescriptorFlags::READ_ONLY)) {
+        append("READ_ONLY");
     }
-    return "UNKNOWN/UNHANDLED"; // should not be possible
+    if (any(flags & DescriptorFlags::WRITE_ONLY)) {
+        append("WRITE_ONLY");
+    }
+    return out.empty() ? "UNKNOWN/UNHANDLED" : out;
 }
 
 [[nodiscard]] constexpr std::string_view filamentSamplerMagFilterToString(
@@ -487,6 +497,20 @@ template<typename WebGPUPrintable>
         }
         first = false;
         out << "PROTECTED";
+    }
+    if (any(flags & TextureUsage::GEN_MIPMAPPABLE)) {
+        if (!first) {
+            out << " | ";
+        }
+        first = false;
+        out << "GEN_MIPMAPPABLE";
+    }
+    if (any(flags & TextureUsage::STORAGE)) {
+        if (!first) {
+            out << " | ";
+        }
+        first = false;
+        out << "STORAGE";
     }
     return out.str();
 }

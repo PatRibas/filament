@@ -148,6 +148,7 @@ private:
 
     struct DescriptorSetBindingInfo{
         wgpu::BindGroup bindGroup;
+        wgpu::BindGroupLayout layout;
         size_t offsetCount;
         backend::DescriptorSetOffsetArray offsets;
     };

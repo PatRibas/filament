@@ -77,15 +77,15 @@ WebGPUDescriptorSetLayout::WebGPUDescriptorSetLayout(DescriptorSetLayout const& 
                 return DescriptorSetLayoutDescriptor::isSampler(fEntry.type);
             });
 
-    std::vector<wgpu::BindGroupLayoutEntry> wEntries;
-    wEntries.reserve(layout.descriptors.size() + samplerCount);
-    mBindGroupEntries.reserve(wEntries.capacity());
+    mWEntries.reserve(layout.descriptors.size() + samplerCount);
+    mBindGroupEntries.reserve(mWEntries.capacity());
+    bool hasStorageImages = false;
 
     for (auto fEntry: layout.descriptors) {
         FILAMENT_CHECK_PRECONDITION(fEntry.binding < MAX_DESCRIPTOR_COUNT)
                 << "Descriptor binding " << +fEntry.binding << " exceeds MAX_DESCRIPTOR_COUNT ("
                 << MAX_DESCRIPTOR_COUNT << ").";
-        auto& wEntry = wEntries.emplace_back();
+        auto& wEntry = mWEntries.emplace_back();
         auto& entryInfo = mBindGroupEntries.emplace_back();
         wEntry.visibility = filamentStageToWGPUStage(fEntry.stageFlags);
 
@@ -122,7 +122,7 @@ WebGPUDescriptorSetLayout::WebGPUDescriptorSetLayout(DescriptorSetLayout const& 
             case DescriptorType::SAMPLER_2D_MS_ARRAY_FLOAT:
             case DescriptorType::SAMPLER_2D_MS_ARRAY_INT:
             case DescriptorType::SAMPLER_2D_MS_ARRAY_UINT: {
-                auto& samplerEntry = wEntries.emplace_back();
+                auto& samplerEntry = mWEntries.emplace_back();
                 auto& samplerEntryInfo = mBindGroupEntries.emplace_back();
                 samplerEntry.binding = fEntry.binding * 2 + 1;
                 samplerEntryInfo.binding = samplerEntry.binding;
@@ -135,6 +135,31 @@ WebGPUDescriptorSetLayout::WebGPUDescriptorSetLayout(DescriptorSetLayout const& 
                     samplerEntry.sampler.type = wgpu::SamplerBindingType::NonFiltering;
                 } else {
                     samplerEntry.sampler.type = wgpu::SamplerBindingType::Filtering;
+                }
+                if (isDepthDescriptor(fEntry.type)) {
+                    wEntry.texture.sampleType = wgpu::TextureSampleType::Depth;
+                } else if (isFloatDescriptor(fEntry.type)) {
+                    if (any(fEntry.flags & DescriptorFlags::UNFILTERABLE)) {
+                        wEntry.texture.sampleType = wgpu::TextureSampleType::UnfilterableFloat;
+                    } else {
+                        wEntry.texture.sampleType = wgpu::TextureSampleType::Float;
+                    }
+                } else if (isIntDescriptor(fEntry.type)) {
+                    wEntry.texture.sampleType = wgpu::TextureSampleType::Sint;
+                } else if (isUnsignedIntDescriptor(fEntry.type)) {
+                    wEntry.texture.sampleType = wgpu::TextureSampleType::Uint;
+                }
+
+                if (is3dTypeDescriptor(fEntry.type)) {
+                    wEntry.texture.viewDimension = wgpu::TextureViewDimension::e3D;
+                } else if (is2dTypeDescriptor(fEntry.type)) {
+                    wEntry.texture.viewDimension = wgpu::TextureViewDimension::e2D;
+                } else if (is2dArrayTypeDescriptor(fEntry.type)) {
+                    wEntry.texture.viewDimension = wgpu::TextureViewDimension::e2DArray;
+                } else if (isCubeTypeDescriptor(fEntry.type)) {
+                    wEntry.texture.viewDimension = wgpu::TextureViewDimension::Cube;
+                } else if (isCubeArrayTypeDescriptor(fEntry.type)) {
+                    wEntry.texture.viewDimension = wgpu::TextureViewDimension::CubeArray;
                 }
                 break;
             }
@@ -173,51 +198,67 @@ WebGPUDescriptorSetLayout::WebGPUDescriptorSetLayout(DescriptorSetLayout const& 
             case DescriptorType::STORAGE_IMAGE_2D_ARRAY_UINT:
             case DescriptorType::STORAGE_IMAGE_3D_FLOAT:
             case DescriptorType::STORAGE_IMAGE_3D_INT:
-            case DescriptorType::STORAGE_IMAGE_3D_UINT:
-                PANIC_POSTCONDITION("Storage images are not supported");
+            case DescriptorType::STORAGE_IMAGE_3D_UINT: {
+                hasStorageImages = true;
+                entryInfo.isStorageImage = true;
+                bool const isReadWrite = !any(fEntry.flags &
+                        (DescriptorFlags::READ_ONLY | DescriptorFlags::WRITE_ONLY)) &&
+                        !(wEntry.visibility & wgpu::ShaderStage::Vertex);
+                if (any(fEntry.flags & DescriptorFlags::READ_ONLY) ||
+                        (wEntry.visibility & wgpu::ShaderStage::Vertex)) {
+                    wEntry.storageTexture.access = wgpu::StorageTextureAccess::ReadOnly;
+                } else if (any(fEntry.flags & DescriptorFlags::WRITE_ONLY)) {
+                    wEntry.storageTexture.access = wgpu::StorageTextureAccess::WriteOnly;
+                } else {
+                    wEntry.storageTexture.access = wgpu::StorageTextureAccess::ReadWrite;
+                }
+                if (isFloatDescriptor(fEntry.type)) {
+                    wEntry.storageTexture.format = isReadWrite
+                            ? wgpu::TextureFormat::R32Float
+                            : wgpu::TextureFormat::RGBA8Unorm;
+                } else if (isIntDescriptor(fEntry.type)) {
+                    wEntry.storageTexture.format = isReadWrite
+                            ? wgpu::TextureFormat::R32Sint
+                            : wgpu::TextureFormat::RGBA32Sint;
+                } else {
+                    wEntry.storageTexture.format = isReadWrite
+                            ? wgpu::TextureFormat::R32Uint
+                            : wgpu::TextureFormat::RGBA32Uint;
+                }
+                if (is3dTypeDescriptor(fEntry.type)) {
+                    wEntry.storageTexture.viewDimension = wgpu::TextureViewDimension::e3D;
+                } else if (is2dTypeDescriptor(fEntry.type)) {
+                    wEntry.storageTexture.viewDimension = wgpu::TextureViewDimension::e2D;
+                } else {
+                    assert_invariant(is2dArrayTypeDescriptor(fEntry.type));
+                    wEntry.storageTexture.viewDimension = wgpu::TextureViewDimension::e2DArray;
+                }
                 break;
-        }
-        if (isDepthDescriptor(fEntry.type)) {
-            wEntry.texture.sampleType = wgpu::TextureSampleType::Depth;
-        } else if (isFloatDescriptor(fEntry.type)) {
-            if (any(fEntry.flags & DescriptorFlags::UNFILTERABLE)) {
-                wEntry.texture.sampleType = wgpu::TextureSampleType::UnfilterableFloat;
-            } else {
-                wEntry.texture.sampleType = wgpu::TextureSampleType::Float;
             }
-        } else if (isIntDescriptor(fEntry.type)) {
-            wEntry.texture.sampleType = wgpu::TextureSampleType::Sint;
-        } else if (isUnsignedIntDescriptor(fEntry.type)) {
-            wEntry.texture.sampleType = wgpu::TextureSampleType::Uint;
-        }
-
-        if (is3dTypeDescriptor(fEntry.type)) {
-            wEntry.texture.viewDimension = wgpu::TextureViewDimension::e3D;
-        } else if (is2dTypeDescriptor(fEntry.type)) {
-            wEntry.texture.viewDimension = wgpu::TextureViewDimension::e2D;
-        } else if (is2dArrayTypeDescriptor(fEntry.type)) {
-            wEntry.texture.viewDimension = wgpu::TextureViewDimension::e2DArray;
-        } else if (isCubeTypeDescriptor(fEntry.type)) {
-            wEntry.texture.viewDimension = wgpu::TextureViewDimension::Cube;
-        } else if (isCubeArrayTypeDescriptor(fEntry.type)) {
-            wEntry.texture.viewDimension = wgpu::TextureViewDimension::CubeArray;
         }
     }
     // TODO: layoutDescriptor has a "Label". Ideally we can get info on what this layout is for
     // debugging. For now, hack an incrementing value.
     static int layoutNum = 0;
-    std::string label =  "layout_" + baseLabel + "_" + std::to_string(++layoutNum) ;
+    mLabel = "layout_" + baseLabel + "_" + std::to_string(++layoutNum);
     const wgpu::BindGroupLayoutDescriptor layoutDescriptor{
-        .label{label.c_str()},
-        .entryCount = wEntries.size(),
-        .entries = wEntries.data()
+        .label{mLabel.c_str()},
+        .entryCount = mWEntries.size(),
+        .entries = mWEntries.data()
     };
     mLayout = device.CreateBindGroupLayout(&layoutDescriptor);
     FILAMENT_CHECK_POSTCONDITION(mLayout)
-            << "Failed to create bind group layout with label " << label;
+            << "Failed to create bind group layout with label " << mLabel;
+    if (hasStorageImages) {
+        mStorageLayoutCache = std::make_shared<StorageLayoutCache>(StorageLayoutCache{
+            .baseLabel = mLabel,
+            .baseEntries = mWEntries,
+            .defaultLayout = mLayout,
+        });
+    }
 #if FWGPU_ENABLED(FWGPU_DEBUG_BIND_GROUPS)
     FWGPU_LOGD << "WebGPUDescriptorSetLayout:";
-    FWGPU_LOGD << "  label: " << label;
+    FWGPU_LOGD << "  label: " << mLabel;
     FWGPU_LOGD << "  wgpu::BindGroupLayout handle: " << mLayout.Get();
     FWGPU_LOGD << "  Filament bindings (" << layout.descriptors.size() << "):";
     for (DescriptorSetLayoutDescriptor const& descriptor: layout.descriptors) {
@@ -228,6 +269,53 @@ WebGPUDescriptorSetLayout::WebGPUDescriptorSetLayout(DescriptorSetLayout const& 
                    << " count:" << descriptor.count;
     }
 #endif
+}
+
+wgpu::BindGroupLayout WebGPUDescriptorSetLayout::StorageLayoutCache::getOrCreateLayout(
+        wgpu::Device const& device, FormatOverrides const& overrides) {
+    bool differsFromDefault = false;
+    for (auto const& [binding, format] : overrides) {
+        for (auto const& entry : baseEntries) {
+            if (entry.binding == binding &&
+                    entry.storageTexture.access != wgpu::StorageTextureAccess::Undefined) {
+                if (entry.storageTexture.format != format) {
+                    differsFromDefault = true;
+                }
+                break;
+            }
+        }
+        if (differsFromDefault) {
+            break;
+        }
+    }
+    if (!differsFromDefault) {
+        return defaultLayout;
+    }
+    for (auto const& [cachedOverrides, cachedLayout] : specializedLayouts) {
+        if (cachedOverrides == overrides) {
+            return cachedLayout;
+        }
+    }
+    std::vector<wgpu::BindGroupLayoutEntry> customEntries = baseEntries;
+    for (auto const& [binding, format] : overrides) {
+        for (auto& entry : customEntries) {
+            if (entry.binding == binding &&
+                    entry.storageTexture.access != wgpu::StorageTextureAccess::Undefined) {
+                entry.storageTexture.format = format;
+                break;
+            }
+        }
+    }
+    std::string const label = baseLabel + "_storage_" + std::to_string(specializedLayouts.size());
+    const wgpu::BindGroupLayoutDescriptor layoutDescriptor{
+        .label{ label.c_str() },
+        .entryCount = customEntries.size(),
+        .entries = customEntries.data(),
+    };
+    wgpu::BindGroupLayout layout = device.CreateBindGroupLayout(&layoutDescriptor);
+    FILAMENT_CHECK_POSTCONDITION(layout) << "Failed to create storage image bind group layout.";
+    specializedLayouts.emplace_back(overrides, layout);
+    return layout;
 }
 
 } // namespace filament::backend

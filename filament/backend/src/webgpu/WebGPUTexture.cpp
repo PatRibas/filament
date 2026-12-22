@@ -88,10 +88,10 @@ bool isTransientUsage(wgpu::TextureUsage usage) {
  *         If the view texture is already storage binding compatible then the view texture itself
  *         is returned.
  */
-[[nodiscard]] constexpr wgpu::TextureFormat storageBindingCompatibleFormatForViewFormat(
-        const wgpu::TextureFormat viewFormat) {
+[[nodiscard]] inline wgpu::TextureFormat storageBindingCompatibleFormatForViewFormat(
+        const wgpu::TextureFormat viewFormat, wgpu::Device const& device = nullptr) {
     wgpu::TextureFormat const linearFormat = toLinearFormat(viewFormat);
-    if (isFormatStorageCompatible(linearFormat)) {
+    if (isFormatStorageCompatible(linearFormat, device)) {
         return linearFormat;
     }
     return wgpu::TextureFormat::Undefined;
@@ -192,8 +192,9 @@ WebGPUTexture::WebGPUTexture(const SamplerType samplerType, const uint8_t levels
       mViewFormat{ toWGPUTextureFormat(format) },
       mMipmapGenerationStrategy{ determineMipmapGenerationStrategy(mViewFormat, samplerType,
               samples, levels, device.HasFeature(wgpu::FeatureName::Float32Filterable)) },
-      mWebGPUFormat{ mMipmapGenerationStrategy == MipmapGenerationStrategy::SPD_COMPUTE_PASS
-                             ? storageBindingCompatibleFormatForViewFormat(mViewFormat)
+      mWebGPUFormat{ (mMipmapGenerationStrategy == MipmapGenerationStrategy::SPD_COMPUTE_PASS ||
+                             any(usage & TextureUsage::STORAGE))
+                             ? storageBindingCompatibleFormatForViewFormat(mViewFormat, device)
                              : mViewFormat },
       mAspect{ fToWGPUTextureViewAspect(usage, format) },
       mWebGPUUsage{ fToWGPUTextureUsage(usage, format, samples,
@@ -201,7 +202,10 @@ WebGPUTexture::WebGPUTexture(const SamplerType samplerType, const uint8_t levels
               mMipmapGenerationStrategy == MipmapGenerationStrategy::RENDER_PASS,
               supportsTransientAttachment(device)) },
       mViewUsage{ fToWGPUTextureUsage(usage, format, samples, false, false,
-              supportsTransientAttachment(device)) },
+                          supportsTransientAttachment(device)) &
+                  (isFormatStorageCompatible(mViewFormat, device)
+                                  ? ~wgpu::TextureUsage::None
+                                  : ~wgpu::TextureUsage::StorageBinding) },
       mDimension{ toWebGPUTextureViewDimension(samplerType) },
       mBlockWidth{ filament::backend::getBlockWidth(format) },
       mBlockHeight{ filament::backend::getBlockHeight(format) },
@@ -257,6 +261,9 @@ WebGPUTexture::WebGPUTexture(const SamplerType samplerType, const uint8_t levels
     mArrayLayerCount = toArrayLayerCount(samplerType, textureDescriptor.size.depthOrArrayLayers);
     assert_invariant(textureDescriptor.format != wgpu::TextureFormat::Undefined &&
                      "Could not find appropriate WebGPU format");
+    FILAMENT_CHECK_PRECONDITION(
+            !any(usage & TextureUsage::STORAGE) || isFormatStorageCompatible(mWebGPUFormat, device))
+            << "Texture format is not compatible with STORAGE usage.";
     mTexture = device.CreateTexture(&textureDescriptor);
     FILAMENT_CHECK_POSTCONDITION(mTexture)
             << "Failed to create texture for " << textureDescriptor.label;
@@ -292,6 +299,7 @@ WebGPUTexture::WebGPUTexture(WebGPUTexture const* src, const uint8_t baseLevel,
       mAspect{ src->mAspect },
       mWebGPUUsage{ src->mWebGPUUsage },
       mViewUsage{ src->mViewUsage },
+      mDimension{ src->mDimension },
       mBlockWidth{ src->mBlockWidth },
       mBlockHeight{ src->mBlockHeight },
       mArrayLayerCount{ src->mArrayLayerCount },
@@ -339,6 +347,7 @@ WebGPUTexture::WebGPUTexture(const WebGPUTexture* src,
       mAspect{ src->mAspect },
       mWebGPUUsage{ src->mWebGPUUsage },
       mViewUsage{ src->mViewUsage },
+      mDimension{ src->mDimension },
       mBlockWidth{ src->mBlockWidth },
       mBlockHeight{ src->mBlockHeight },
       mArrayLayerCount{ src->mArrayLayerCount },
@@ -376,6 +385,35 @@ wgpu::TextureView WebGPUTexture::makeAttachmentTextureView(const uint8_t mipLeve
     return makeTextureView(mipLevel, 1, arrayLayer, layerCount,
             layerCount > 1 ? wgpu::TextureViewDimension::e2DArray
                            : wgpu::TextureViewDimension::e2D);
+}
+
+wgpu::TextureView WebGPUTexture::makeStorageTextureView() const {
+    assert_invariant(mSwizzle.r == wgpu::ComponentSwizzle::Undefined &&
+                     mSwizzle.g == wgpu::ComponentSwizzle::Undefined &&
+                     mSwizzle.b == wgpu::ComponentSwizzle::Undefined &&
+                     mSwizzle.a == wgpu::ComponentSwizzle::Undefined);
+    assert_invariant(mDimension != wgpu::TextureViewDimension::Cube &&
+                     mDimension != wgpu::TextureViewDimension::CubeArray);
+    if (levels == 1 && mViewFormat == mWebGPUFormat &&
+            bool(mViewUsage & wgpu::TextureUsage::StorageBinding)) {
+        return mDefaultTextureView;
+    }
+    if (!mStorageTextureView) {
+        const wgpu::TextureViewDescriptor descriptor{
+            .label = "storage_texture_view",
+            .format = mWebGPUFormat,
+            .dimension = mDimension,
+            .baseMipLevel = mDefaultMipLevel,
+            .mipLevelCount = 1,
+            .baseArrayLayer = 0,
+            .arrayLayerCount = mArrayLayerCount,
+            .aspect = mAspect,
+            .usage = wgpu::TextureUsage::StorageBinding,
+        };
+        mStorageTextureView = mTexture.CreateView(&descriptor);
+        FILAMENT_CHECK_POSTCONDITION(mStorageTextureView) << "Failed to create storage texture view";
+    }
+    return mStorageTextureView;
 }
 
 void WebGPUTexture::createMsaaSidecarTextureIfNotAlreadyCreated(const uint8_t samples,

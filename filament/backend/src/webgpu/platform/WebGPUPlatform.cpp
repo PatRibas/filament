@@ -91,6 +91,8 @@ constexpr std::array OPTIONAL_FEATURES = {
 #if !defined(__EMSCRIPTEN__)
     wgpu::FeatureName::TextureComponentSwizzle,
     wgpu::FeatureName::TextureCompressionUnaligned,
+    wgpu::FeatureName::TextureFormatsTier1,
+    wgpu::FeatureName::TextureFormatsTier2,
 #endif
 };
 
