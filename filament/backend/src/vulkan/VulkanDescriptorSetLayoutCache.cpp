@@ -136,6 +136,8 @@ VkDescriptorSetLayout VulkanDescriptorSetLayoutCache::getVkLayout(
     count += appendBindings(&toBind[count], VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, bitmasks.ubo);
     count += appendBindings(&toBind[count], VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
             bitmasks.storageBuffer);
+    count += appendBindings(&toBind[count], VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+            bitmasks.storageImage);
     count += appendSamplerBindings(&toBind[count], bitmasks.sampler, immutableSamplers);
     count += appendBindings(&toBind[count], VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT,
             bitmasks.inputAttachment);

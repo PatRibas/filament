@@ -770,6 +770,13 @@ void VulkanDriver::updateDescriptorSetTexture(
         // with an external sampler.
         mAppState.hasBoundExternalImages = true;
     } else {
+        if (set->storageImageMask.test(
+                    binding + fvkutils::getVertexStageShift<fvkutils::SamplerBitmask>()) ||
+                set->storageImageMask.test(
+                        binding + fvkutils::getFragmentStageShift<fvkutils::SamplerBitmask>())) {
+            mDescriptorSetCache.updateStorageImage(set, binding, texture);
+            return;
+        }
         VulkanSamplerCache::Params cacheParams = {
             .sampler = params,
         };
@@ -2006,7 +2013,63 @@ bool VulkanDriver::isTextureFormatSupported(TextureFormat format) {
 }
 
 bool VulkanDriver::isImageFormatSupported(TextureFormat format) {
-    return false;
+    bool isExtendedFormat = false;
+    switch (format) {
+        case TextureFormat::RGBA32F:
+        case TextureFormat::RGBA16F:
+        case TextureFormat::R32F:
+        case TextureFormat::RGBA8:
+        case TextureFormat::RGBA8_SNORM:
+        case TextureFormat::RGBA32I:
+        case TextureFormat::RGBA16I:
+        case TextureFormat::RGBA8I:
+        case TextureFormat::R32I:
+        case TextureFormat::RGBA32UI:
+        case TextureFormat::RGBA16UI:
+        case TextureFormat::RGBA8UI:
+        case TextureFormat::R32UI:
+            break;
+        case TextureFormat::RG32F:
+        case TextureFormat::RG16F:
+        case TextureFormat::R11F_G11F_B10F:
+        case TextureFormat::R16F:
+        case TextureFormat::RGBA16:
+        case TextureFormat::RGB10_A2:
+        case TextureFormat::RG16:
+        case TextureFormat::RG8:
+        case TextureFormat::R16:
+        case TextureFormat::R8:
+        case TextureFormat::RGBA16_SNORM:
+        case TextureFormat::RG16_SNORM:
+        case TextureFormat::RG8_SNORM:
+        case TextureFormat::R16_SNORM:
+        case TextureFormat::R8_SNORM:
+        case TextureFormat::RG32I:
+        case TextureFormat::RG16I:
+        case TextureFormat::RG8I:
+        case TextureFormat::R16I:
+        case TextureFormat::R8I:
+        case TextureFormat::RG32UI:
+        case TextureFormat::RG16UI:
+        case TextureFormat::RG8UI:
+        case TextureFormat::R16UI:
+        case TextureFormat::R8UI:
+            isExtendedFormat = true;
+            break;
+        default:
+            // Rejects 3-channel RGB*, SRGB8, SRGB8_A8, depth/stencil, and compressed formats.
+            return false;
+    }
+    if (isExtendedFormat && !mContext.isShaderStorageImageExtendedFormatsSupported()) {
+        return false;
+    }
+    VkFormat const vkformat = fvkutils::getVkFormat(format);
+    if (vkformat == VK_FORMAT_UNDEFINED) {
+        return false;
+    }
+    VkFormatProperties info;
+    vkGetPhysicalDeviceFormatProperties(mPlatform->getPhysicalDevice(), vkformat, &info);
+    return (info.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) != 0;
 }
 
 bool VulkanDriver::isTextureSwizzleSupported() {

@@ -215,6 +215,9 @@ VkImageUsageFlags getUsage(VulkanContext const& context, uint8_t samples,
 
         usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
     }
+    if (any(tusage & TextureUsage::STORAGE)) {
+        usage |= VK_IMAGE_USAGE_STORAGE_BIT;
+    }
     if (any(tusage & TextureUsage::COLOR_ATTACHMENT)) {
         usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | transientFlag;
         if (any(tusage & TextureUsage::SUBPASS_INPUT)) {
@@ -460,6 +463,7 @@ VulkanTexture::VulkanTexture(VkDevice device, VkPhysicalDevice physicalDevice,
     if (target == SamplerType::SAMPLER_CUBEMAP_ARRAY) {
         imageInfo.arrayLayers = depth * 6;
         imageInfo.extent.depth = 1;
+        imageInfo.flags |= VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
     }
     if (isProtected) {
         imageInfo.flags |= VK_IMAGE_CREATE_PROTECTED_BIT;
@@ -481,6 +485,9 @@ VulkanTexture::VulkanTexture(VkDevice device, VkPhysicalDevice physicalDevice,
 
     if (imageInfo.usage & VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT) {
         samples = fvkutils::reduceSampleCount(samples, limits.sampledImageDepthSampleCounts);
+    }
+    if (imageInfo.usage & VK_IMAGE_USAGE_STORAGE_BIT) {
+        samples = 1;
     }
     this->samples = samples;
     imageInfo.samples = (VkSampleCountFlagBits) samples;
@@ -841,6 +848,12 @@ VkImageView VulkanTexture::getAttachmentView(VkImageSubresourceRange const& rang
     } else {
         return mState->getImageView(range, type, {});
     }
+}
+
+VkImageView VulkanTexture::getStorageView(VkImageSubresourceRange const& range) {
+    VkImageSubresourceRange storageRange = range;
+    storageRange.levelCount = 1;
+    return mState->getImageView(storageRange, mState->mViewType, {});
 }
 
 VkImageView VulkanTexture::getView(VkImageSubresourceRange const& range) {

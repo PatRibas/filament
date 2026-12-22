@@ -185,6 +185,10 @@ public:
         return mPhysicalDeviceFeatures.features.imageCubeArray == VK_TRUE;
     }
 
+    inline bool isShaderStorageImageExtendedFormatsSupported() const noexcept {
+        return mPhysicalDeviceFeatures.features.shaderStorageImageExtendedFormats == VK_TRUE;
+    }
+
     inline bool isDepthClampSupported() const noexcept {
         return mPhysicalDeviceFeatures.features.depthClamp == VK_TRUE;
     }

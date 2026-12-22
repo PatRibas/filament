@@ -151,6 +151,7 @@ BitmaskGroup fromBackendLayout(DescriptorSetLayout const& layout) {
             case DescriptorType::STORAGE_IMAGE_3D_FLOAT:
             case DescriptorType::STORAGE_IMAGE_3D_INT:
             case DescriptorType::STORAGE_IMAGE_3D_UINT: {
+                fromStageFlags(descriptor.stageFlags, descriptor.binding, mask.storageImage);
                 break;
             }
         }
@@ -217,6 +218,7 @@ VulkanDescriptorSet::VulkanDescriptorSet(fvkmemory::resource_ptr<VulkanDescripto
     : boundLayout(layout->getVkLayout()),
       dynamicUboMask(layout->bitmask.dynamicUbo),
       storageBufferMask(layout->bitmask.storageBuffer),
+      storageImageMask(layout->bitmask.storageImage),
       uniqueDynamicUboCount(layout->count.dynamicUbo),
       mLayout(layout),
       mCurrentSetIndex(0) {

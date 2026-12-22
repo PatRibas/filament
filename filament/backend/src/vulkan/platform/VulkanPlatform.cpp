@@ -1552,12 +1552,16 @@ void VulkanPlatform::createLogicalDeviceAndQueues(
     // We could simply enable all supported features, but since that may have performance
     // consequences let's just enable the features we need.
     VkPhysicalDeviceFeatures enabledFeatures = {
+        .imageCubeArray = features.imageCubeArray,
         .depthClamp = features.depthClamp,
         .samplerAnisotropy = features.samplerAnisotropy,
         .textureCompressionETC2 = features.textureCompressionETC2,
         .textureCompressionBC = features.textureCompressionBC,
         .vertexPipelineStoresAndAtomics = features.vertexPipelineStoresAndAtomics,
         .fragmentStoresAndAtomics = features.fragmentStoresAndAtomics,
+        .shaderStorageImageExtendedFormats = features.shaderStorageImageExtendedFormats,
+        .shaderStorageImageReadWithoutFormat = features.shaderStorageImageReadWithoutFormat,
+        .shaderStorageImageWriteWithoutFormat = features.shaderStorageImageWriteWithoutFormat,
     };
 
     VkPhysicalDeviceFeatures2 enabledFeatures2 = {

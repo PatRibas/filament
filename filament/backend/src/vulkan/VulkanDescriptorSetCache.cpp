@@ -76,7 +76,7 @@ public:
           mSize(0),
           mUnusedCount(0) {
         DescriptorCount const actual = mCount * capacity;
-        VkDescriptorPoolSize sizes[5];
+        VkDescriptorPoolSize sizes[6];
         uint8_t npools = 0;
         if (actual.ubo) {
             sizes[npools++] = {
@@ -94,6 +94,12 @@ public:
             sizes[npools++] = {
                 .type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
                 .descriptorCount = actual.storageBuffer,
+            };
+        }
+        if (actual.storageImage) {
+            sizes[npools++] = {
+                .type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+                .descriptorCount = actual.storageImage,
             };
         }
         if (actual.sampler) {
@@ -480,6 +486,30 @@ void VulkanDescriptorSetCache::updateSampler(fvkmemory::resource_ptr<VulkanDescr
     set->acquire(texture);
 }
 
+void VulkanDescriptorSetCache::updateStorageImage(
+        fvkmemory::resource_ptr<VulkanDescriptorSet> set, uint8_t const binding,
+        fvkmemory::resource_ptr<VulkanTexture> texture) noexcept {
+    size_t const vbit = binding + fvkutils::getVertexStageShift<fvkutils::SamplerBitmask>();
+    size_t const fbit = binding + fvkutils::getFragmentStageShift<fvkutils::SamplerBitmask>();
+    if (UTILS_VERY_UNLIKELY(!set->storageImageMask.test(vbit) && !set->storageImageMask.test(fbit))) {
+        return;
+    }
+    VkDescriptorImageInfo const info = {
+        .imageView = texture->getStorageView(texture->getPrimaryViewRange()),
+        .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
+    };
+    VkWriteDescriptorSet const descriptorWrite = {
+        .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        .dstSet = set->getVkSet(),
+        .dstBinding = binding,
+        .descriptorCount = 1,
+        .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+        .pImageInfo = &info,
+    };
+    vkUpdateDescriptorSets(mDevice, 1, &descriptorWrite, 0, nullptr);
+    set->acquire(texture);
+}
+
 void VulkanDescriptorSetCache::updateInputAttachment(
         fvkmemory::resource_ptr<VulkanDescriptorSet> set,
         VulkanAttachment const& attachment) noexcept {
@@ -514,7 +544,7 @@ void VulkanDescriptorSetCache::cloneSet(fvkmemory::resource_ptr<VulkanDescriptor
             layout->bitmask.ubo | layout->bitmask.dynamicUbo | layout->bitmask.storageBuffer;
     // Don't copy the samplers in the mask
     Bitmask samplers = layout->bitmask.sampler ^ samplerMask;
-    Bitmask const copyBindings = foldBitsInHalf(buffers | samplers);
+    Bitmask const copyBindings = foldBitsInHalf(buffers | layout->bitmask.storageImage | samplers);
 
     VkDescriptorSet const srcSet = set->getVkSet();
     copySet(srcSet, newSet, copyBindings);

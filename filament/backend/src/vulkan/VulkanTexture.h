@@ -230,6 +230,8 @@ struct VulkanTexture : public HwTexture, fvkmemory::Resource {
     // target attachment.  Unlike the primary image view, this always the identity swizzle.
     VkImageView getAttachmentView(VkImageSubresourceRange const& range, VkImageViewType type);
 
+    VkImageView getStorageView(VkImageSubresourceRange const& range);
+
     VkImageView getView(VkImageSubresourceRange const& range);
 
     VkFormat getVkFormat() const {
