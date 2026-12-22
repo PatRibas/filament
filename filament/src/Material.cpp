@@ -150,6 +150,10 @@ bool Material::isSampler(const char* name) const noexcept {
     return downcast(this)->isSampler(name);
 }
 
+bool Material::isSampler(std::string_view name) const noexcept {
+    return downcast(this)->isSampler(name);
+}
+
 bool Material::isStorageImage(std::string_view name) const noexcept {
     return downcast(this)->isStorageImage(name);
 }
@@ -163,6 +167,10 @@ std::string_view Material::getSource() const noexcept {
 }
 
 const char* Material::getParameterTransformName(const char* samplerName) const noexcept {
+    return downcast(this)->getParameterTransformName(samplerName);
+}
+
+const char* Material::getParameterTransformName(std::string_view samplerName) const noexcept {
     return downcast(this)->getParameterTransformName(samplerName);
 }
 

@@ -126,6 +126,7 @@ public:
     bool hasParameter(std::string_view name) const noexcept;
 
     bool isSampler(const char* name) const noexcept;
+    bool isSampler(std::string_view name) const noexcept;
     bool isStorageImage(std::string_view name) const noexcept;
     bool isStorageBuffer(std::string_view name) const noexcept;
 
