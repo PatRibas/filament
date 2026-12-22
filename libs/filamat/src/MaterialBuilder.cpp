@@ -1827,16 +1827,19 @@ bool MaterialBuilder::checkMaterialLevelFeatures(MaterialInfo const& info) const
         // Count how many samplers filament uses based on the material properties. This must
         // match descriptor_sets::getPerViewDescriptorSetLayout().
         // note: currently SSAO is not used with unlit, but we want to keep that possibility.
-        uint32_t textureUsedByFilamentCount = 4;    // shadowMap, structure, ssao, fog texture
-        if (info.isLit) {
-            textureUsedByFilamentCount += 2;        // dfg, specular
-        }
-        if (info.reflectionMode == ReflectionMode::SCREEN_SPACE ||
-            info.refractionMode == RefractionMode::SCREEN_SPACE) {
-            textureUsedByFilamentCount += 1;        // ssr
-        }
-        if (mVariantFilter & uint32_t(UserVariantFilterBit::FOG)) {
-            textureUsedByFilamentCount -= 1;        // fog texture
+        uint32_t textureUsedByFilamentCount = 0;
+        if (mMaterialDomain != MaterialDomain::COMPUTE) {
+            textureUsedByFilamentCount = 4;         // shadowMap, structure, ssao, fog texture
+            if (info.isLit) {
+                textureUsedByFilamentCount += 2;    // dfg, specular
+            }
+            if (info.reflectionMode == ReflectionMode::SCREEN_SPACE ||
+                info.refractionMode == RefractionMode::SCREEN_SPACE) {
+                textureUsedByFilamentCount += 1;    // ssr
+            }
+            if (mVariantFilter & uint32_t(UserVariantFilterBit::FOG)) {
+                textureUsedByFilamentCount -= 1;    // fog texture
+            }
         }
 
         uint32_t const maxTextureCount =
@@ -1866,6 +1869,14 @@ bool MaterialBuilder::checkMaterialLevelFeatures(MaterialInfo const& info) const
     };
 
     if (mResourceValidationFailed) {
+        return false;
+    }
+
+    if (mMaterialDomain == MaterialDomain::COMPUTE &&
+            info.featureLevel < FeatureLevel::FEATURE_LEVEL_2) {
+        LOG(ERROR) << "Error: material \"" << mMaterialName.c_str()
+               << "\" has feature level " << +info.featureLevel
+               << " and uses the compute domain, which requires feature level 2 or higher.";
         return false;
     }
 

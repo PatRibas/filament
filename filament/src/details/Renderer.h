@@ -40,6 +40,7 @@
 #include <utils/compiler.h>
 #include <utils/FixedCapacityVector.h>
 
+#include <math/vec3.h>
 #include <math/vec4.h>
 
 #include <tsl/robin_set.h>
@@ -64,6 +65,7 @@ class Driver;
 } // namespace backend
 
 class FEngine;
+class FMaterialInstance;
 class FRenderTarget;
 class FView;
 
@@ -108,6 +110,9 @@ public:
 
     // renders a single standalone view. The view must have a a custom rendertarget.
     void renderStandaloneView(FView const* view);
+
+    // dispatches a compute material instance outside or inside beginFrame/endFrame.
+    void dispatch(FMaterialInstance const* materialInstance, math::uint3 workGroupCount);
 
     void setPresentationTime(int64_t monotonic_clock_ns) noexcept;
     void setPresentationTime(std::chrono::steady_clock::time_point monotonic_clock) noexcept;

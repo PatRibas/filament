@@ -26,6 +26,7 @@
 
 #include "details/Engine.h"
 #include "details/Fence.h"
+#include "details/Material.h"
 #include "details/MaterialInstance.h"
 #include "details/Scene.h"
 #include "details/SwapChain.h"
@@ -765,6 +766,43 @@ void FRenderer::renderStandaloneView(FView const* view) {
         // engine.flush() has already been called by renderInternal(), but we need an extra one
         // for endFrame() above. This operation in actually not too heavy, it just kicks the
         // driver thread, which is most likely already running.
+        engine.flush();
+    }
+}
+
+void FRenderer::dispatch(FMaterialInstance const* const materialInstance,
+        math::uint3 const workGroupCount) {
+    FILAMENT_TRACING_CALL(FILAMENT_TRACING_CATEGORY_FILAMENT);
+
+    FEngine& engine = mEngine;
+    engine.propagateBackendException();
+
+    FILAMENT_CHECK_PRECONDITION(materialInstance != nullptr)
+            << "Renderer::dispatch: materialInstance cannot be null.";
+    FMaterial* const material = const_cast<FMaterial*>(materialInstance->getMaterial());
+    FILAMENT_CHECK_PRECONDITION(material->getMaterialDomain() == MaterialDomain::COMPUTE)
+            << "Renderer::dispatch requires a compute material.";
+    FILAMENT_CHECK_PRECONDITION(engine.hasFeatureLevel(
+            std::max(FeatureLevel::FEATURE_LEVEL_2, material->getFeatureLevel())))
+            << "Renderer::dispatch requires at least FEATURE_LEVEL_2 and the material's feature level.";
+
+    if (!workGroupCount.x || !workGroupCount.y || !workGroupCount.z) {
+        return;
+    }
+
+#if FILAMENT_ENABLE_MATDBG // NOLINT(*-include-cleaner)
+    material->checkProgramEdits();
+#endif
+
+    DriverApi& driver = engine.getDriverApi();
+    materialInstance->commit(driver, engine.getUboManager());
+    materialInstance->use(driver);
+    materialInstance->prepareProgram(driver, {}, {}, CompilerPriorityQueue::HIGH);
+    Handle<HwProgram> const program = materialInstance->getProgram({}, {});
+    driver.dispatchCompute(program, workGroupCount);
+    DescriptorSet::unbind(driver, COMPUTE_DESCRIPTOR_SET);
+
+    if (!mSwapChain) {
         engine.flush();
     }
 }

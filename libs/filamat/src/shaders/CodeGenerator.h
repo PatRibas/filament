@@ -185,6 +185,7 @@ public:
             MaterialBuilder::PushConstantList const& pushConstants,
             size_t layoutLocation, uint32_t startOffset) const;
 
+    static utils::io::sstream& generateComputeGetters(utils::io::sstream& out, ShaderStage stage);
     static utils::io::sstream& generatePostProcessGetters(utils::io::sstream& out, ShaderStage stage);
     static utils::io::sstream& generateSurfaceGetters(utils::io::sstream& out, ShaderStage stage);
     static utils::io::sstream& generateSurfaceParameters(utils::io::sstream& out, ShaderStage stage);

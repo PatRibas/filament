@@ -25,7 +25,7 @@ set(SHADERS
         src/surface_types.glsl
         src/surface_depth_main.fs
         src/surface_fog.fs
-        src/surface_getters.cs
+        src/compute_getters.cs
         src/surface_getters.fs
         src/surface_getters.vs
         src/surface_light_directional.fs

@@ -27,11 +27,40 @@ material {
     name: test_compute,
     domain: compute,
     groupSize: [8, 8, 1],
-    parameters: [
+    images: [
+        {
+            name: outputImage,
+            format: rgba8,
+            qualifiers: [coherent, writeonly],
+        },
+        {
+            name: rwImage,
+            format: r32f
+        }
+    ],
+    buffers: [
+        { name: Result },
+        { name: InputItems }
     ]
 }
 compute {
+    writeonly buffer Result {
+        float value;
+    } result;
+
+    struct InputItem {
+        vec4 payload;
+    };
+    buffer InputItems {
+        InputItem data[];
+    } inputItems;
+
     void compute() {
+        ivec2 coordinate = ivec2(getGlobalInvocationID().xy);
+        vec4 v = imageLoad(rwImage, coordinate) + inputItems.data[0].payload;
+        imageStore(rwImage, coordinate, v + vec4(1.0));
+        imageStore(outputImage, coordinate, vec4(1.0));
+        result.value = v.x;
     }
 }
 )");
@@ -610,6 +639,32 @@ TEST(TestParseAndComputeMaterial, SurfaceMaterialSharesIncludedBuffersAndSupport
     EXPECT_TRUE(builder.build(js).isValid());
     js.emancipate();
     filamat::MaterialBuilder::shutdown();
+}
+
+TEST(TestParseAndComputeMaterial, ComputeGettersCompile) {
+    expectValidComputeMaterial(R"(
+        material {
+            name: test_compute_getters,
+            domain: compute,
+            buffers: [ { name: OutBuf } ]
+        }
+        compute {
+            buffer OutBuf {
+                highp uvec4 stats[];
+            } outBuf;
+
+            void compute() {
+                uvec3 gid = getGlobalInvocationID();
+                uvec3 lid = getLocalInvocationID();
+                uint lidx = getLocalInvocationIndex();
+                uvec3 wgid = getWorkGroupID();
+                uvec3 wgCount = getWorkGroupCount();
+                uvec3 wgSize = getWorkGroupSize();
+
+                outBuf.stats[gid.x] = uvec4(wgid.x + wgCount.x, lid.x + wgSize.x, lidx, gid.z);
+            }
+        }
+    )");
 }
 
 TEST(TestParseAndComputeMaterial, SurfaceAndPostProcessStorageImagesParseAndCompile) {

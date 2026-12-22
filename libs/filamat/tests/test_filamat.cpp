@@ -2060,6 +2060,31 @@ TEST_F(MaterialCompiler, MetalSkipsStereoVariants) {
     EXPECT_TRUE(sawVertex);
 }
 
+TEST_F(MaterialCompiler, ComputeMaterialMetal) {
+    const std::string computeCode(R"(
+        buffer Data {
+            highp vec4 values[];
+        } data;
+        void compute() {
+            uint idx = getGlobalInvocationID().x;
+            data.values[idx] = vec4(materialParams.dt);
+            imageStore(outputImage, ivec2(getGlobalInvocationID().xy), data.values[idx]);
+        }
+    )");
+
+    MaterialBuilder builder;
+    builder.name("ComputeMaterialMetal");
+    builder.materialDomain(MaterialBuilder::MaterialDomain::COMPUTE);
+    builder.targetApi(MaterialBuilderBase::TargetApi::METAL);
+    builder.parameter("dt", UniformType::FLOAT);
+    builder.buffer("Data");
+    builder.image("outputImage", "rgba8", uint8_t(filament::BufferInterfaceBlock::Qualifier::WRITEONLY));
+    builder.material(computeCode.c_str());
+
+    const Package result = builder.build(*jobSystem);
+    EXPECT_TRUE(result.isValid());
+}
+
 TEST_F(MaterialCompiler, SurfaceMaterialWithSsboMetal) {
     const std::string sharedDecl(R"(
         readonly buffer Data {
@@ -2087,6 +2112,31 @@ TEST_F(MaterialCompiler, SurfaceMaterialWithSsboMetal) {
     builder.buffer("Data", ShaderStageFlags::VERTEX | ShaderStageFlags::FRAGMENT);
     builder.materialVertex(vertexCode.c_str());
     builder.material(fragmentCode.c_str());
+
+    const Package result = builder.build(*jobSystem);
+    EXPECT_TRUE(result.isValid());
+}
+
+TEST_F(MaterialCompiler, ComputeMaterialOpenGL) {
+    const std::string computeCode(R"(
+        buffer Data {
+            highp vec4 values[];
+        } data;
+        void compute() {
+            uint idx = getGlobalInvocationID().x;
+            data.values[idx] = vec4(materialParams.dt);
+            imageStore(outputImage, ivec2(getGlobalInvocationID().xy), data.values[idx]);
+        }
+    )");
+
+    MaterialBuilder builder;
+    builder.name("ComputeMaterialOpenGL");
+    builder.materialDomain(MaterialBuilder::MaterialDomain::COMPUTE);
+    builder.targetApi(MaterialBuilderBase::TargetApi::OPENGL);
+    builder.parameter("dt", UniformType::FLOAT);
+    builder.buffer("Data");
+    builder.image("outputImage", "rgba8", uint8_t(filament::BufferInterfaceBlock::Qualifier::WRITEONLY));
+    builder.material(computeCode.c_str());
 
     const Package result = builder.build(*jobSystem);
     EXPECT_TRUE(result.isValid());
@@ -2554,6 +2604,192 @@ TEST_F(MaterialCompiler, InvalidSsboDeclarationsFailToCompile) {
             void material(inout MaterialInputs m) { prepareMaterial(m); }
         )");
         EXPECT_FALSE(builder.build(*jobSystem).isValid());
+    }
+}
+
+TEST_F(MaterialCompiler, ComputeGettersAllBackends) {
+    const std::string computeCode(R"(
+        buffer Data {
+            highp uvec4 values[];
+        } data;
+
+        void compute() {
+            uvec3 wgId = getWorkGroupID();
+            uvec3 wgCount = getWorkGroupCount();
+            uvec3 wgSize = getWorkGroupSize();
+            uvec3 localId = getLocalInvocationID();
+            uint localIdx = getLocalInvocationIndex();
+            uvec3 globalId = getGlobalInvocationID();
+
+            data.values[globalId.x] = uvec4(
+                    wgId.x + wgCount.x, wgSize.x + localId.x, localIdx, globalId.z);
+        }
+    )");
+
+    for (auto const opt : {
+            MaterialBuilderBase::Optimization::NONE,
+            MaterialBuilderBase::Optimization::PREPROCESSOR,
+            MaterialBuilderBase::Optimization::SIZE,
+            MaterialBuilderBase::Optimization::PERFORMANCE }) {
+        MaterialBuilder builder;
+        builder.name("ComputeGetters");
+        builder.materialDomain(MaterialBuilder::MaterialDomain::COMPUTE);
+        builder.platform(MaterialBuilderBase::Platform::ALL);
+        builder.targetApi(MaterialBuilderBase::TargetApi::ALL);
+        builder.optimization(opt);
+        builder.featureLevel(FeatureLevel::FEATURE_LEVEL_2);
+        builder.buffer("Data");
+        builder.material(computeCode.c_str());
+
+        EXPECT_TRUE(builder.build(*jobSystem).isValid()) << "opt=" << int(opt);
+    }
+
+    // Verify transpiled compute built-ins across OpenGL GLSL, Metal MSL, and WebGPU WGSL.
+    MaterialBuilder builder;
+    builder.name("ComputeGettersCodegen");
+    builder.materialDomain(MaterialBuilder::MaterialDomain::COMPUTE);
+    builder.featureLevel(FeatureLevel::FEATURE_LEVEL_2);
+    builder.buffer("Data");
+    builder.material(computeCode.c_str());
+
+    MaterialBuilder::PropertyList allProperties{ false };
+    GLSLPostProcessor postProcessor(
+            MaterialBuilder::Optimization::PERFORMANCE, MaterialBuilder::Workarounds::ALL, 0);
+
+    // 1. OpenGL GLSL
+    {
+        std::string const rawGlsl = builder.peek(ShaderStage::COMPUTE,
+                {
+                    ShaderModel::DESKTOP,
+                    MaterialBuilder::TargetApi::OPENGL,
+                    MaterialBuilder::TargetLanguage::SPIRV,
+                    FeatureLevel::FEATURE_LEVEL_2,
+                },
+                allProperties);
+        GLSLPostProcessor::Config config{
+            .variant = {},
+            .targetApi = MaterialBuilder::TargetApi::OPENGL,
+            .targetLanguage = MaterialBuilder::TargetLanguage::SPIRV,
+            .shaderType = ShaderStage::COMPUTE,
+            .shaderModel = ShaderModel::DESKTOP,
+            .featureLevel = FeatureLevel::FEATURE_LEVEL_2,
+            .domain = filament::MaterialDomain::COMPUTE,
+        };
+        std::string glslOut;
+        ASSERT_TRUE(postProcessor.process(rawGlsl, config, &glslOut, nullptr, nullptr, nullptr));
+        EXPECT_NE(glslOut.find("gl_WorkGroupID"), std::string::npos);
+        EXPECT_NE(glslOut.find("gl_NumWorkGroups"), std::string::npos);
+        // Constant local_size_x/y/z is folded by spirv-opt under PERFORMANCE optimization.
+        EXPECT_NE(rawGlsl.find("gl_WorkGroupSize"), std::string::npos);
+        EXPECT_NE(glslOut.find("gl_LocalInvocationID"), std::string::npos);
+        EXPECT_NE(glslOut.find("gl_LocalInvocationIndex"), std::string::npos);
+        EXPECT_NE(glslOut.find("gl_GlobalInvocationID"), std::string::npos);
+    }
+
+    // 2. Metal MSL
+    {
+        std::string const rawGlsl = builder.peek(ShaderStage::COMPUTE,
+                {
+                    ShaderModel::DESKTOP,
+                    MaterialBuilder::TargetApi::METAL,
+                    MaterialBuilder::TargetLanguage::SPIRV,
+                    FeatureLevel::FEATURE_LEVEL_2,
+                },
+                allProperties);
+        MaterialInfo matInfo;
+        matInfo.buffers.push_back({ CString("Data"), 1, 0, ShaderStageFlags::COMPUTE });
+        GLSLPostProcessor::Config config{
+            .variant = {},
+            .targetApi = MaterialBuilder::TargetApi::METAL,
+            .targetLanguage = MaterialBuilder::TargetLanguage::SPIRV,
+            .shaderType = ShaderStage::COMPUTE,
+            .shaderModel = ShaderModel::DESKTOP,
+            .featureLevel = FeatureLevel::FEATURE_LEVEL_2,
+            .domain = filament::MaterialDomain::COMPUTE,
+            .materialInfo = &matInfo,
+        };
+        SpirvBlob spirv;
+        std::string mslOut;
+        ASSERT_TRUE(postProcessor.process(rawGlsl, config, nullptr, &spirv, &mslOut, nullptr));
+        EXPECT_NE(mslOut.find("[[threadgroup_position_in_grid]]"), std::string::npos);
+        EXPECT_NE(mslOut.find("[[threadgroups_per_grid]]"), std::string::npos);
+        EXPECT_NE(mslOut.find("[[thread_position_in_threadgroup]]"), std::string::npos);
+        EXPECT_NE(mslOut.find("[[thread_index_in_threadgroup]]"), std::string::npos);
+        EXPECT_NE(mslOut.find("[[thread_position_in_grid]]"), std::string::npos);
+        EXPECT_NE(mslOut.find("gl_WorkGroupSize"), std::string::npos);
+    }
+
+#ifdef FILAMENT_SUPPORTS_WEBGPU
+    // 3. WebGPU WGSL
+    {
+        std::string const rawGlsl = builder.peek(ShaderStage::COMPUTE,
+                {
+                    ShaderModel::DESKTOP,
+                    MaterialBuilder::TargetApi::WEBGPU,
+                    MaterialBuilder::TargetLanguage::SPIRV,
+                    FeatureLevel::FEATURE_LEVEL_2,
+                },
+                allProperties);
+        GLSLPostProcessor::Config config{
+            .variant = {},
+            .targetApi = MaterialBuilder::TargetApi::WEBGPU,
+            .targetLanguage = MaterialBuilder::TargetLanguage::SPIRV,
+            .shaderType = ShaderStage::COMPUTE,
+            .shaderModel = ShaderModel::DESKTOP,
+            .featureLevel = FeatureLevel::FEATURE_LEVEL_2,
+            .domain = filament::MaterialDomain::COMPUTE,
+        };
+        SpirvBlob spirv;
+        std::string wgslOut;
+        ASSERT_TRUE(postProcessor.process(rawGlsl, config, nullptr, &spirv, nullptr, &wgslOut));
+        EXPECT_NE(wgslOut.find("@builtin(workgroup_id)"), std::string::npos);
+        EXPECT_NE(wgslOut.find("@builtin(num_workgroups)"), std::string::npos);
+        EXPECT_NE(wgslOut.find("@builtin(local_invocation_id)"), std::string::npos);
+        EXPECT_NE(wgslOut.find("@builtin(local_invocation_index)"), std::string::npos);
+        EXPECT_NE(wgslOut.find("@builtin(global_invocation_id)"), std::string::npos);
+    }
+#endif
+}
+
+TEST_F(MaterialCompiler, ComputeDomainRequiresFeatureLevel2EvenWithoutResources) {
+    MaterialBuilder builder;
+    builder.name("ComputeDomainFl1Rejected");
+    builder.materialDomain(MaterialBuilder::MaterialDomain::COMPUTE);
+    builder.featureLevel(FeatureLevel::FEATURE_LEVEL_1);
+    builder.targetApi(MaterialBuilderBase::TargetApi::VULKAN);
+    builder.material("void compute() {}");
+    EXPECT_FALSE(builder.build(*jobSystem).isValid());
+}
+
+TEST_F(MaterialCompiler, ComputeGettersRejectedOutsideComputeStage) {
+    for (const char* const expr : {
+            "uvec3 v = getGlobalInvocationID();",
+            "uvec3 v = getLocalInvocationID();",
+            "uint v = getLocalInvocationIndex();",
+            "uvec3 v = getWorkGroupID();",
+            "uvec3 v = getWorkGroupCount();",
+            "uvec3 v = getWorkGroupSize();",
+    }) {
+        {
+            MaterialBuilder builder;
+            builder.name("RejectComputeHelperInVertex");
+            builder.targetApi(MaterialBuilderBase::TargetApi::VULKAN);
+            builder.featureLevel(FeatureLevel::FEATURE_LEVEL_2);
+            std::string const vs = std::string("void materialVertex(inout MaterialVertexInputs m) { ")
+                    + expr + " }";
+            builder.materialVertex(vs.c_str());
+            EXPECT_FALSE(builder.build(*jobSystem).isValid()) << "vertex: " << expr;
+        }
+        {
+            MaterialBuilder builder;
+            builder.name("RejectComputeHelperInFragment");
+            builder.targetApi(MaterialBuilderBase::TargetApi::VULKAN);
+            builder.featureLevel(FeatureLevel::FEATURE_LEVEL_2);
+            std::string const fs = std::string("void material(inout MaterialInputs m) { "
+                    "prepareMaterial(m); ") + expr + " }";
+            builder.material(fs.c_str());
+            EXPECT_FALSE(builder.build(*jobSystem).isValid()) << "fragment: " << expr;
+        }
     }
 }
 

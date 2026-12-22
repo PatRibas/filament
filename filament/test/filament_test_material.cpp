@@ -29,9 +29,12 @@
 
 #include "generated/resources/materials.h"
 
+#include <filament/BufferObject.h>
 #include <filament/Engine.h>
 #include <filament/Material.h>
 #include <filament/MaterialInstance.h>
+#include <filament/Renderer.h>
+#include <filament/SwapChain.h>
 #include <filament/Texture.h>
 
 #include <private/filament/BufferInterfaceBlock.h>
@@ -1370,6 +1373,131 @@ TEST(Material, FeatureLevel0PackageHasNoEssl1MotionVectorsShaders) {
     EXPECT_FALSE(essl1.hasShader(sm, motionVectors, ShaderStage::VERTEX));
     EXPECT_FALSE(essl1.hasShader(sm, skinnedMotionVectors, ShaderStage::VERTEX));
     EXPECT_FALSE(essl1.hasShader(sm, motionVectors, ShaderStage::FRAGMENT));
+}
+
+TEST(Material, RendererDispatchCompute) {
+    // NoopDriver reports FEATURE_LEVEL_1, so supply a minimal FL2 MockDriver to exercise dispatch.
+    class ComputeMockDriver : public MockDriver {
+    public:
+        ComputeMockDriver() {
+            using ::testing::_;
+            using ::testing::Return;
+            ON_CALL(*this, getFeatureLevel())
+                    .WillByDefault(Return(backend::FeatureLevel::FEATURE_LEVEL_2));
+            ON_CALL(*this, isTextureFormatSupported(_)).WillByDefault(Return(true));
+            ON_CALL(*this, isImageFormatSupported(_)).WillByDefault(Return(true));
+            ON_CALL(*this, isRenderTargetFormatSupported(_)).WillByDefault(Return(true));
+            ON_CALL(*this, isTextureFormatMipmappable(_)).WillByDefault(Return(true));
+            ON_CALL(*this, isTextureFormatFilterable(_)).WillByDefault(Return(true));
+            ON_CALL(*this, getMaxTextureSize(_)).WillByDefault(Return(size_t(2048)));
+            ON_CALL(*this, getMaxUniformBufferSize()).WillByDefault(Return(size_t(65536)));
+            ON_CALL(*this, getUniformBufferOffsetAlignment()).WillByDefault(Return(size_t(256)));
+            ON_CALL(*this, getMaxDrawBuffers()).WillByDefault(Return(uint8_t(4)));
+            ON_CALL(*this, getFenceStatus(_))
+                    .WillByDefault(Return(backend::FenceStatus::CONDITION_SATISFIED));
+            ON_CALL(*this, fenceWait(_, _))
+                    .WillByDefault(Return(backend::FenceStatus::CONDITION_SATISFIED));
+        }
+        backend::Dispatcher getDispatcher() const noexcept override {
+            return backend::ConcreteDispatcher<ComputeMockDriver>::make();
+        }
+    };
+    class ComputeMockPlatform : public backend::Platform {
+    public:
+        int getOSVersion() const noexcept override { return 0; }
+        utils::CString getDeviceInfo(DeviceInfoType, backend::Driver*) const override { return {}; }
+        backend::Driver* createDriver(void*, const DriverConfig&) override {
+            return new ::testing::NiceMock<ComputeMockDriver>();
+        }
+    };
+    ComputeMockPlatform mockPlatform;
+    Engine* engine = Engine::Builder()
+                             .backend(Engine::Backend::NOOP)
+                             .platform(&mockPlatform)
+                             .featureLevel(backend::FeatureLevel::FEATURE_LEVEL_2)
+                             .build();
+    ASSERT_NE(engine, nullptr);
+
+    filamat::MaterialBuilder builder;
+    builder.init();
+    builder.name("ComputeDispatchTest");
+    builder.materialDomain(filamat::MaterialBuilder::MaterialDomain::COMPUTE);
+    builder.featureLevel(backend::FeatureLevel::FEATURE_LEVEL_2);
+    builder.buffer("ReadOnlySsbo");
+    builder.buffer("WriteOnlySsbo");
+    builder.buffer("ReadWriteSsbo");
+    builder.image("outImg", "rgba8", uint8_t(BufferInterfaceBlock::Qualifier::WRITEONLY));
+    builder.material(R"(
+        readonly buffer ReadOnlySsbo { highp uint srcData[4]; } ro;
+        writeonly buffer WriteOnlySsbo { highp uint dstData[4]; } wo;
+        buffer ReadWriteSsbo { highp uint rwData[4]; } rw;
+        void compute() {
+            uint idx = getLocalInvocationIndex() & 3u;
+            uint v = ro.srcData[idx] + rw.rwData[idx];
+            wo.dstData[idx] = v;
+            rw.rwData[idx] = v;
+            imageStore(outImg, ivec2(0, 0), vec4(float(v)));
+        }
+    )");
+
+    filamat::Package pkg = builder.build(engine->getJobSystem());
+    builder.shutdown();
+    ASSERT_TRUE(pkg.isValid());
+
+    Material* computeMat = Material::Builder()
+            .package(pkg.getData(), pkg.getSize())
+            .build(*engine);
+    ASSERT_NE(computeMat, nullptr);
+    EXPECT_TRUE(computeMat->isStorageBuffer("ReadOnlySsbo"));
+    EXPECT_TRUE(computeMat->isStorageBuffer("WriteOnlySsbo"));
+    EXPECT_TRUE(computeMat->isStorageBuffer("ReadWriteSsbo"));
+    EXPECT_FALSE(computeMat->isStorageImage("ReadOnlySsbo"));
+    EXPECT_TRUE(computeMat->isStorageImage("outImg"));
+    EXPECT_FALSE(computeMat->isStorageBuffer("outImg"));
+    EXPECT_FALSE(computeMat->isSampler("outImg"));
+
+    BufferObject* boA = BufferObject::Builder()
+            .size(16)
+            .bindingType(BufferObject::BindingType::SHADER_STORAGE)
+            .build(*engine);
+    BufferObject* boB = BufferObject::Builder()
+            .size(16)
+            .bindingType(BufferObject::BindingType::SHADER_STORAGE)
+            .build(*engine);
+    Texture* tex = Texture::Builder()
+            .width(4)
+            .height(4)
+            .levels(1)
+            .format(Texture::InternalFormat::RGBA8)
+            .usage(Texture::Usage::STORAGE | Texture::Usage::SAMPLEABLE)
+            .build(*engine);
+
+    MaterialInstance* mi = computeMat->createInstance("inst");
+    mi->setParameter("ReadOnlySsbo", boA, 0, 16);
+    mi->setParameter("WriteOnlySsbo", boB, 0, 16);
+    mi->setParameter("ReadWriteSsbo", boB, 0, 16);
+    mi->setParameter("outImg", tex);
+
+    Renderer* renderer = engine->createRenderer();
+    SwapChain* swapChain = engine->createSwapChain(4, 4);
+
+    // Zero workgroup counts are a safe no-op; standalone dispatches work outside and inside frames.
+    renderer->dispatch(mi, { 0, 1, 1 });
+    renderer->dispatch(mi, { 2, 1, 1 });
+    renderer->dispatch(mi, { 2, 1, 1 });
+    if (renderer->beginFrame(swapChain)) {
+        renderer->dispatch(mi, { 1, 1, 1 });
+        renderer->endFrame();
+    }
+
+    engine->destroy(swapChain);
+    engine->destroy(renderer);
+    engine->destroy(mi);
+    engine->destroy(tex);
+    engine->destroy(boB);
+    engine->destroy(boA);
+    engine->destroy(computeMat);
+    Engine::destroy(engine);
 }
 
 TEST(Material, MaterialCacheDestroyTriggersUAF) {

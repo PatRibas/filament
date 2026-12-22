@@ -233,6 +233,13 @@ void ShaderGenerator::generateSurfaceMaterialVariantDefines(io::sstream& out,
     }
 }
 
+static void generateUserDefines(io::sstream& out,
+        MaterialBuilder::PreprocessorDefineList const& defines) noexcept {
+    for (const auto& define : defines) {
+        CodeGenerator::generateValueDefine(out, define.name.c_str(), define.value.c_str());
+    }
+}
+
 void ShaderGenerator::generateSurfaceMaterialVariantProperties(io::sstream& out,
         MaterialBuilder::PropertyList const properties,
         const MaterialBuilder::PreprocessorDefineList& defines) noexcept {
@@ -255,9 +262,7 @@ void ShaderGenerator::generateSurfaceMaterialVariantProperties(io::sstream& out,
     }
 
     // Additional, user-provided defines.
-    for (const auto& define : defines) {
-        CodeGenerator::generateValueDefine(out, define.name.c_str(), define.value.c_str());
-    }
+    generateUserDefines(out, defines);
 }
 
 void ShaderGenerator::generateVertexDomainDefines(io::sstream& out, VertexDomain const domain) noexcept {
@@ -811,29 +816,25 @@ std::string ShaderGenerator::createSurfaceComputeProgram(ShaderModel const shade
 
     CodeGenerator::generateValueDefine(s, "MATERIAL_FEATURE_LEVEL", uint32_t(featureLevel));
 
+    // Additional, user-provided defines.
+    generateUserDefines(s, mDefines);
+
     CodeGenerator::generateSurfaceTypes(s, ShaderStage::COMPUTE);
 
     cg.generateUniforms(s, ShaderStage::COMPUTE,
-            DescriptorSetBindingPoints::PER_VIEW,
-            +PerViewBindingPoints::FRAME_UNIFORMS,
-            UibGenerator::getPerViewUib());
-
-    cg.generateUniforms(s, ShaderStage::COMPUTE,
-            DescriptorSetBindingPoints::PER_MATERIAL,
+            COMPUTE_DESCRIPTOR_SET,
             +PerMaterialBindingPoints::MATERIAL_PARAMS,
             material.uib);
 
-    cg.generateCommonSamplers(s, DescriptorSetBindingPoints::PER_MATERIAL, material.sib);
+    cg.generateCommonSamplers(s, COMPUTE_DESCRIPTOR_SET, material.sib);
 
     // generate SSBO
-    cg.generateBuffers(s, DescriptorSetBindingPoints::PER_MATERIAL, material.buffers,
-            ShaderStage::COMPUTE);
+    cg.generateBuffers(s, COMPUTE_DESCRIPTOR_SET, material.buffers, ShaderStage::COMPUTE);
 
-    cg.generateImages(s, DescriptorSetBindingPoints::PER_MATERIAL, material.images,
-            ShaderStage::COMPUTE);
+    cg.generateImages(s, COMPUTE_DESCRIPTOR_SET, material.images, ShaderStage::COMPUTE);
 
     CodeGenerator::generateSurfaceCommon(s, ShaderStage::COMPUTE);
-    CodeGenerator::generateSurfaceGetters(s, ShaderStage::COMPUTE);
+    CodeGenerator::generateComputeGetters(s, ShaderStage::COMPUTE);
 
     appendShader(s, mMaterialFragmentCode, mMaterialLineOffset, material.buffers, &mDefines);
 
@@ -870,6 +871,9 @@ std::string ShaderGenerator::createPostProcessVertexProgram(ShaderModel const sm
     CodeGenerator::generatePostProcessInputs(vs, ShaderStage::VERTEX);
     generatePostProcessMaterialVariantDefines(vs, ShaderStage::VERTEX,
             featureLevel, material, PostProcessVariant(variantKey));
+
+    // Additional, user-provided defines.
+    generateUserDefines(vs, mDefines);
 
     cg.generateUniforms(vs, ShaderStage::VERTEX,
             DescriptorSetBindingPoints::PER_VIEW,
@@ -919,6 +923,9 @@ std::string ShaderGenerator::createPostProcessFragmentProgram(ShaderModel const 
 
     generatePostProcessMaterialVariantDefines(fs, ShaderStage::FRAGMENT,
             featureLevel, material, PostProcessVariant(variantKey));
+
+    // Additional, user-provided defines.
+    generateUserDefines(fs, mDefines);
 
     // custom material variables
     size_t variableIndex = 0;

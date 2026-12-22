@@ -12,10 +12,18 @@ uvec3 getWorkGroupID() {
 
 /**
  * @public-api
- * Number of work groups in each dimensions
+ * Number of work groups in each dimension.
  */
 uvec3 getWorkGroupCount() {
     return gl_NumWorkGroups;
+}
+
+/**
+ * @public-api
+ * Size of a single work group in each dimension.
+ */
+uvec3 getWorkGroupSize() {
+    return gl_WorkGroupSize;
 }
 
 /**
@@ -28,8 +36,7 @@ uvec3 getLocalInvocationID() {
 
 /**
  * @public-api
- * Globally unique value across the entire compute dispatch.
- * 1D version of getLocalInvocationID(). Provided for convenience.
+ * Within the work group, linearized 1D version of getLocalInvocationID(). Provided for convenience.
  */
 uint getLocalInvocationIndex() {
     return gl_LocalInvocationIndex;
@@ -38,7 +45,7 @@ uint getLocalInvocationIndex() {
 /**
  * @public-api
  * Globally unique value across the entire compute dispatch.
- * Short-hand for getWorkGroupID() * getWorkGroupCount() + getLocalInvocationID()
+ * Short-hand for getWorkGroupID() * getWorkGroupSize() + getLocalInvocationID()
  */
 uvec3 getGlobalInvocationID() {
     return gl_GlobalInvocationID;

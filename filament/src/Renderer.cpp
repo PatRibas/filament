@@ -19,6 +19,7 @@
 #include "TextureCache.h"
 
 #include "details/Engine.h"
+#include "details/MaterialInstance.h"
 #include "details/View.h"
 
 #include <filament/Renderer.h>
@@ -150,6 +151,11 @@ Renderer::ClearOptions const& Renderer::getClearOptions() const noexcept {
 
 void Renderer::renderStandaloneView(View const* view) {
     downcast(this)->renderStandaloneView(downcast(view));
+}
+
+void Renderer::dispatch(MaterialInstance const* materialInstance,
+        math::uint3 const workGroupCount) {
+    downcast(this)->dispatch(downcast(materialInstance), workGroupCount);
 }
 
 void Renderer::setVsyncTime(uint64_t const steadyClockTimeNano) noexcept {

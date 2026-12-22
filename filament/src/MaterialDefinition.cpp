@@ -312,21 +312,27 @@ bool MaterialDefinition::checkSamplerLimits(FEngine& engine) const noexcept {
     static_assert(caps.MAX_VERTEX_SAMPLER_COUNT + caps.MAX_FRAGMENT_SAMPLER_COUNT <=
             MAX_SAMPLER_COUNT);
 
-    for (ShaderStage const stage : { ShaderStage::VERTEX, ShaderStage::FRAGMENT }) {
+    std::initializer_list<ShaderStage> const stages = (materialDomain == MaterialDomain::COMPUTE)
+            ? std::initializer_list<ShaderStage>{ ShaderStage::COMPUTE }
+            : std::initializer_list<ShaderStage>{ ShaderStage::VERTEX, ShaderStage::FRAGMENT };
+    for (ShaderStage const stage : stages) {
         bool const isVertex = stage == ShaderStage::VERTEX;
+        bool const isCompute = stage == ShaderStage::COMPUTE;
         size_t const filamentMax =
                 isVertex ? caps.MAX_VERTEX_SAMPLER_COUNT : caps.MAX_FRAGMENT_SAMPLER_COUNT;
 
-        // Every program uses the PER_RENDERABLE layout (morphing and skinning samplers) and a
-        // PER_VIEW layout. For the latter, the color pass uses the largest one; its PCF and VSM
-        // versions only differ by the type of the shadow map sampler, so either can be used here.
-        Usage const perViewUsage = countUsage(perViewDescriptorSetLayoutPcfDescription, stage);
-        Usage const perRenderableUsage =
-                countUsage(descriptor_sets::getPerRenderableLayout(), stage);
-        Usage const engineUsage = {
-            .textures = perViewUsage.textures + perRenderableUsage.textures,
-            .samplers = perViewUsage.samplers + perRenderableUsage.samplers,
-        };
+        // Every graphics program uses the PER_RENDERABLE layout (morphing and skinning samplers)
+        // and a PER_VIEW layout. Compute programs only bind the material's own descriptor set.
+        Usage engineUsage{};
+        if (!isCompute) {
+            Usage const perViewUsage = countUsage(perViewDescriptorSetLayoutPcfDescription, stage);
+            Usage const perRenderableUsage =
+                    countUsage(descriptor_sets::getPerRenderableLayout(), stage);
+            engineUsage = {
+                .textures = perViewUsage.textures + perRenderableUsage.textures,
+                .samplers = perViewUsage.samplers + perRenderableUsage.samplers,
+            };
+        }
         Usage const materialUsage = countUsage(descriptorSetLayoutDescription, stage);
 
         auto const fits = [&](char const* resource, size_t const engineCount,
@@ -336,7 +342,8 @@ bool MaterialDefinition::checkSamplerLimits(FEngine& engine) const noexcept {
                 return true;
             }
             LOG(ERROR) << "The material '" << name.c_str_safe() << "' needs " << materialCount
-                       << (isVertex ? " vertex " : " fragment ") << resource << "s, but only "
+                       << (isVertex ? " vertex " : (isCompute ? " compute " : " fragment "))
+                       << resource << "s, but only "
                        << (maxCount > engineCount ? maxCount - engineCount : 0)
                        << " are available on this device (" << engineCount << " of " << maxCount
                        << " are used by Filament, and each external sampler uses "
@@ -360,8 +367,10 @@ bool MaterialDefinition::checkSamplerLimits(FEngine& engine) const noexcept {
 
 void MaterialDefinition::terminate(FEngine& engine) {
     DriverApi& driver = engine.getDriverApi();
-    perViewDescriptorSetLayoutPcf.terminate(engine.getDescriptorSetLayoutFactory(), driver);
-    perViewDescriptorSetLayoutS2d.terminate(engine.getDescriptorSetLayoutFactory(), driver);
+    if (materialDomain != MaterialDomain::COMPUTE) {
+        perViewDescriptorSetLayoutPcf.terminate(engine.getDescriptorSetLayoutFactory(), driver);
+        perViewDescriptorSetLayoutS2d.terminate(engine.getDescriptorSetLayoutFactory(), driver);
+    }
     descriptorSetLayout.terminate(engine.getDescriptorSetLayoutFactory(), driver);
 }
 
@@ -751,6 +760,7 @@ void MaterialDefinition::processSpecializationConstants(FEngine& engine) {
 void MaterialDefinition::processPushConstants() {
     FixedCapacityVector<Program::PushConstant>& vertexConstants = pushConstants[uint8_t(ShaderStage::VERTEX)];
     FixedCapacityVector<Program::PushConstant>& fragmentConstants = pushConstants[uint8_t(ShaderStage::FRAGMENT)];
+    FixedCapacityVector<Program::PushConstant>& computeConstants = pushConstants[uint8_t(ShaderStage::COMPUTE)];
 
     CString structVarName;
     FixedCapacityVector<MaterialPushConstant> allPushConstants;
@@ -758,10 +768,10 @@ void MaterialDefinition::processPushConstants() {
 
     vertexConstants.reserve(allPushConstants.size());
     fragmentConstants.reserve(allPushConstants.size());
+    computeConstants.reserve(allPushConstants.size());
 
     constexpr size_t MAX_NAME_LEN = 60;
     char buf[MAX_NAME_LEN];
-    uint8_t vertexCount = 0, fragmentCount = 0;
 
     std::for_each(allPushConstants.cbegin(), allPushConstants.cend(),
             [&](MaterialPushConstant const& constant) {
@@ -772,13 +782,12 @@ void MaterialDefinition::processPushConstants() {
                 switch (constant.stage) {
                     case ShaderStage::VERTEX:
                         vertexConstants.push_back({cs, constant.type});
-                        vertexCount++;
                         break;
                     case ShaderStage::FRAGMENT:
                         fragmentConstants.push_back({cs, constant.type});
-                        fragmentCount++;
                         break;
                     case ShaderStage::COMPUTE:
+                        computeConstants.push_back({cs, constant.type});
                         break;
                 }
             });
@@ -844,13 +853,15 @@ void MaterialDefinition::processDescriptorSets(FEngine& engine) {
             descriptorSetLayoutFactory, driver,
             this->descriptorSetLayoutDescription };
 
-    this->perViewDescriptorSetLayoutPcf = {
-            descriptorSetLayoutFactory, driver,
-            this->perViewDescriptorSetLayoutPcfDescription };
+    if (materialDomain != MaterialDomain::COMPUTE) {
+        this->perViewDescriptorSetLayoutPcf = {
+                descriptorSetLayoutFactory, driver,
+                this->perViewDescriptorSetLayoutPcfDescription };
 
-    this->perViewDescriptorSetLayoutS2d = {
-            descriptorSetLayoutFactory, driver,
-            this->perViewDescriptorSetLayoutS2dDescription };
+        this->perViewDescriptorSetLayoutS2d = {
+                descriptorSetLayoutFactory, driver,
+                this->perViewDescriptorSetLayoutS2dDescription };
+    }
 }
 
 backend::DescriptorSetLayout const& MaterialDefinition::getPerViewDescriptorSetLayoutDescription(
@@ -885,23 +896,27 @@ Handle<HwProgram> MaterialDefinition::compileProgram(
                     specialization.variant);
             break;
         case MaterialDomain::COMPUTE:
-            // TODO: implement MaterialDomain::COMPUTE
-            PANIC_PRECONDITION("Compute shaders not yet supported");
+            pb = getComputeProgram(engine, parser, specialization);
+            break;
     }
     pb.priorityQueue(priorityQueue);
 
     if (engine.getBackend() == Backend::VULKAN) {
-        // Set descriptor sets for the program.
-        // Lit programs are drawn with the layout matching their S2D bit. Unlit programs have
-        // no S2D bit and get the PCF layout; Vulkan doesn't distinguish the two.
-        pb.descriptorLayout(+DescriptorSetBindingPoints::PER_VIEW,
-                getPerViewDescriptorSetLayoutDescription(
-                        specialization.variant,
-                        isShadowSampler2DVariant(specialization.variant)));
-        pb.descriptorLayout(+DescriptorSetBindingPoints::PER_RENDERABLE,
-                descriptor_sets::getPerRenderableLayout());
-        pb.descriptorLayout(
-                +DescriptorSetBindingPoints::PER_MATERIAL, descriptorSetLayoutDescription);
+        if (materialDomain == MaterialDomain::COMPUTE) {
+            pb.descriptorLayout(+COMPUTE_DESCRIPTOR_SET, descriptorSetLayoutDescription);
+        } else {
+            // Set descriptor sets for the program.
+            // Lit programs are drawn with the layout matching their S2D bit. Unlit programs have
+            // no S2D bit and get the PCF layout; Vulkan doesn't distinguish the two.
+            pb.descriptorLayout(+DescriptorSetBindingPoints::PER_VIEW,
+                    getPerViewDescriptorSetLayoutDescription(
+                            specialization.variant,
+                            isShadowSampler2DVariant(specialization.variant)));
+            pb.descriptorLayout(+DescriptorSetBindingPoints::PER_RENDERABLE,
+                    descriptor_sets::getPerRenderableLayout());
+            pb.descriptorLayout(
+                    +DescriptorSetBindingPoints::PER_MATERIAL, descriptorSetLayoutDescription);
+        }
     }
 
     auto const program = engine.getDriverApi().createProgram(
@@ -927,6 +942,39 @@ Program MaterialDefinition::getSurfaceProgram(FEngine& engine, MaterialParser co
             engine.getConfig().stereoscopicType == StereoscopicType::MULTIVIEW &&
             isStereoVariant(specialization.variant));
     return pb;
+}
+
+Program MaterialDefinition::getComputeProgram(FEngine const& engine, MaterialParser const& parser,
+        ProgramSpecialization const& specialization) const {
+    ShaderModel const shaderModel = engine.getShaderModel();
+    bool const isNoop = engine.getBackend() == Backend::NOOP;
+    filaflat::ShaderContent computeBuilder;
+
+    UTILS_UNUSED_IN_RELEASE bool const computeOK =
+            parser.getShader(computeBuilder, shaderModel, specialization.variant,
+                    ShaderStage::COMPUTE);
+    FILAMENT_CHECK_POSTCONDITION(isNoop || (computeOK && !computeBuilder.empty()))
+            << "The material '" << name.c_str()
+            << "' has not been compiled to include the required GLSL or SPIR-V chunks for the "
+               "compute shader (variant=" << specialization.variant << ").";
+
+    Program program;
+    program.shader(ShaderStage::COMPUTE, computeBuilder.data(), computeBuilder.size())
+            .shaderLanguage(parser.getShaderLanguage())
+            .diagnostics(name,
+                    [variant = specialization.variant](
+                            CString const& name, io::ostream& out) -> io::ostream& {
+                        return out << name.c_str_safe() << ", variant=" << variant;
+                    });
+
+    if (engine.getBackend() == Backend::OPENGL) {
+        program.descriptorBindings(+COMPUTE_DESCRIPTOR_SET,
+                programDescriptorBindings[+DescriptorSetBindingPoints::PER_MATERIAL]);
+    }
+    program.specializationConstants(FixedCapacityVector<Program::SpecializationConstant>(
+            specialization.specializationConstants));
+    program.pushConstants(ShaderStage::COMPUTE, pushConstants[uint8_t(ShaderStage::COMPUTE)]);
+    return program;
 }
 
 Program MaterialDefinition::getProgramWithVariants(FEngine const& engine,
@@ -1201,8 +1249,9 @@ bool MaterialDefinition::isValidProgram(Variant const variant, DynamicSpecConstK
             vertexVariant = fragmentVariant = variant;
             break;
         case MaterialDomain::COMPUTE:
-            // TODO: implement MaterialDomain::COMPUTE
-            return false;
+            return mMaterialParser->hasShader(sm, variant, ShaderStage::COMPUTE) &&
+                   DynamicSpecConstKey::isValidProgramSpecKey(variant, specKey, materialDomain,
+                           isVariantLit);
     }
     if (!mMaterialParser->hasShader(sm, vertexVariant, ShaderStage::VERTEX)) {
         return false;
@@ -1231,8 +1280,7 @@ Slice<const Variant> MaterialDefinition::getVariantsFor(MaterialDomain const mat
         case MaterialDomain::POST_PROCESS:
             return VariantUtils::getPostProcessVariants();
         case MaterialDomain::COMPUTE:
-            // TODO: implement MaterialDomain::COMPUTE
-            PANIC_PRECONDITION("Compute shaders not yet supported");
+            return VariantUtils::getComputeVariants();
     }
 }
 
@@ -1244,8 +1292,7 @@ Slice<const Variant> MaterialDefinition::getDepthVariantsFor(
         case MaterialDomain::POST_PROCESS:
             return {};
         case MaterialDomain::COMPUTE:
-            // TODO: implement MaterialDomain::COMPUTE
-            PANIC_PRECONDITION("Compute shaders not yet supported");
+            return {};
     }
 }
 

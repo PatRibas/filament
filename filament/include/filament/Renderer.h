@@ -24,6 +24,7 @@
 #include <utils/compiler.h>
 #include <utils/FixedCapacityVector.h>
 
+#include <math/vec3.h>
 #include <math/vec4.h>
 
 #include <chrono>
@@ -34,6 +35,7 @@
 namespace filament {
 
 class Engine;
+class MaterialInstance;
 class RenderTarget;
 class SwapChain;
 class View;
@@ -757,6 +759,23 @@ public:
      * performance in mitigate the call's latency.
      */
     void renderStandaloneView(View const* UTILS_NONNULL view);
+
+    /**
+     * Dispatches a compute material instance.
+     *
+     * Like renderStandaloneView(), dispatch() may be called outside of beginFrame() / endFrame();
+     * it may also be called between render() calls within a frame. Resource read/write hazards on
+     * storage buffers, storage images, and sampled textures bound to the MaterialInstance are
+     * tracked and synchronized automatically between dispatch() calls and before beginFrame() /
+     * render().
+     *
+     * @param materialInstance The compute material instance to dispatch.
+     * @param workGroupCount Number of work groups to execute along each axis.
+     * @throws utils::PreConditionPanic if materialInstance is null, does not belong to a compute
+     *         material, or the active feature level does not support the material.
+     */
+    void dispatch(MaterialInstance const* UTILS_NONNULL materialInstance,
+            math::uint3 workGroupCount);
 
 
     /**

@@ -709,7 +709,8 @@ public:
             StencilFace face = StencilFace::FRONT_AND_BACK) noexcept;
 
     /**
-     * PostProcess and compute domain material instance must be commited manually. This call has
+     * Commits pending parameter updates for post-process and compute domain material instances
+     * (Renderer::dispatch also commits compute material instances automatically). This call has
      * no effect on surface domain materials.
      * @param engine Filament engine
      */

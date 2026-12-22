@@ -1180,6 +1180,13 @@ io::sstream& CodeGenerator::generatePostProcessInputs(io::sstream& out, ShaderSt
     return out;
 }
 
+io::sstream& CodeGenerator::generateComputeGetters(io::sstream& out, ShaderStage const stage) {
+    if (stage == ShaderStage::COMPUTE) {
+        out << SHADERS_COMPUTE_GETTERS_CS_DATA;
+    }
+    return out;
+}
+
 io::sstream& CodeGenerator::generatePostProcessGetters(io::sstream& out, ShaderStage const stage) {
     out << SHADERS_COMMON_GETTERS_GLSL_DATA;
     if (stage == ShaderStage::VERTEX) {
@@ -1199,7 +1206,6 @@ io::sstream& CodeGenerator::generateSurfaceGetters(io::sstream& out, ShaderStage
             out << SHADERS_SURFACE_GETTERS_FS_DATA;
             break;
         case ShaderStage::COMPUTE:
-            out << SHADERS_SURFACE_GETTERS_CS_DATA;
             break;
     }
     return out;

@@ -148,6 +148,10 @@ public:
         return mDescriptorBindings;
     }
 
+    DescriptorSetInfo const& getDescriptorBindings() const noexcept {
+        return mDescriptorBindings;
+    }
+
     inline Program& descriptorLayout(backend::descriptor_set_t set,
             DescriptorSetLayout descriptorLayout) noexcept {
         mDescriptorLayouts.push_back({

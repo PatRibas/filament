@@ -42,6 +42,11 @@ enum class DescriptorSetBindingPoints : uint8_t {
     PER_MATERIAL    = 2,
 };
 
+// Compute programs bind only the material's own descriptor set at set 0.
+static constexpr DescriptorSetBindingPoints COMPUTE_DESCRIPTOR_SET =
+        static_cast<DescriptorSetBindingPoints>(0);
+static_assert(uint8_t(COMPUTE_DESCRIPTOR_SET) == 0);
+
 // binding point for the "per-view" descriptor set
 enum class PerViewBindingPoints : uint8_t  {
     FRAME_UNIFORMS  =  0,   // uniforms updated per view

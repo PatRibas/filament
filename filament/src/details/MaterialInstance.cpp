@@ -637,8 +637,11 @@ void FMaterialInstance::use(FEngine::DriverApi& driver, Variant variant) const {
         return;
     }
 
-    mDescriptorSet.bind(driver, DescriptorSetBindingPoints::PER_MATERIAL,
-            { { mUboOffset }, driver });
+    DescriptorSetBindingPoints const bindingPoint =
+            mMaterial->getMaterialDomain() == MaterialDomain::COMPUTE
+                    ? COMPUTE_DESCRIPTOR_SET
+                    : DescriptorSetBindingPoints::PER_MATERIAL;
+    mDescriptorSet.bind(driver, bindingPoint, { { mUboOffset }, driver });
 }
 
 void FMaterialInstance::assignUboAllocation(

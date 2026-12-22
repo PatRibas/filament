@@ -275,6 +275,14 @@ static void prettyPrintDescriptorSetInfoVector(DescriptorSets const& sets) noexc
 }
 
 static void collectDescriptorSets(const GLSLPostProcessor::Config& config, DescriptorSets& sets) {
+    if (config.domain == MaterialDomain::COMPUTE) {
+        auto computeDescriptors = DescriptorSetInfo::with_capacity(MAX_DESCRIPTOR_COUNT);
+        collectDescriptorsForSet(DescriptorSetBindingPoints::PER_MATERIAL, config,
+                computeDescriptors);
+        sets[+COMPUTE_DESCRIPTOR_SET] = std::move(computeDescriptors);
+        return;
+    }
+
     auto perViewDescriptors = DescriptorSetInfo::with_capacity(MAX_DESCRIPTOR_COUNT);
     collectDescriptorsForSet(DescriptorSetBindingPoints::PER_VIEW, config, perViewDescriptors);
     sets[+DescriptorSetBindingPoints::PER_VIEW] = std::move(perViewDescriptors);
@@ -347,16 +355,20 @@ void rebindImageSamplerForWGSL(std::vector<uint32_t> &spirv) {
     });
 }
 
-// External samplers are always user parameters, so they only live in the per-material set.
+// External samplers are always user parameters, so they only live in the per-material set (or set 0 for
+// compute materials).
 std::vector<GLSLPostProcessor::ExternalSamplerBinding> collectExternalSamplers(
         GLSLPostProcessor::Config const& config) {
     std::vector<GLSLPostProcessor::ExternalSamplerBinding> externalSamplers;
     if (!config.materialInfo) {
         return externalSamplers;
     }
+    uint8_t const set = (config.domain == MaterialDomain::COMPUTE)
+            ? +COMPUTE_DESCRIPTOR_SET
+            : +DescriptorSetBindingPoints::PER_MATERIAL;
     for (auto const& info: config.materialInfo->sib.getSamplerInfoList()) {
         if (info.type == SamplerInterfaceBlock::Type::SAMPLER_EXTERNAL) {
-            externalSamplers.push_back({ +DescriptorSetBindingPoints::PER_MATERIAL, info.binding });
+            externalSamplers.push_back({ set, info.binding });
         }
     }
     return externalSamplers;
@@ -454,7 +466,23 @@ void GLSLPostProcessor::spirvToMsl(const SpirvBlob* spirv, std::string* outMsl,
 
     mslCompiler.set_msl_options(mslOptions);
 
-
+    if (stage == ShaderStage::COMPUTE) {
+        SpecializationConstant wgX, wgY, wgZ;
+        if (mslCompiler.get_work_group_size_specialization_constants(wgX, wgY, wgZ) ==
+                spirv_cross::ID(0)) {
+            uint32_t const lx =
+                    mslCompiler.get_execution_mode_argument(spv::ExecutionModeLocalSize, 0);
+            uint32_t const ly =
+                    mslCompiler.get_execution_mode_argument(spv::ExecutionModeLocalSize, 1);
+            uint32_t const lz =
+                    mslCompiler.get_execution_mode_argument(spv::ExecutionModeLocalSize, 2);
+            mslCompiler.add_header_line(
+                    "constant uint3 gl_WorkGroupSize [[maybe_unused]] = uint3(" +
+                    std::to_string(lx > 0 ? lx : 1u) + "u, " +
+                    std::to_string(ly > 0 ? ly : 1u) + "u, " +
+                    std::to_string(lz > 0 ? lz : 1u) + "u);");
+        }
+    }
 
     auto executionModel = mslCompiler.get_execution_model();
 
