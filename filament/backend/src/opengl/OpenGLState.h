@@ -56,6 +56,7 @@ public:
     static constexpr size_t MAX_TEXTURE_UNIT_COUNT = OpenGLContext::MAX_TEXTURE_UNIT_COUNT;
     static constexpr size_t DUMMY_TEXTURE_BINDING = OpenGLContext::DUMMY_TEXTURE_BINDING;
     static constexpr size_t MAX_BUFFER_BINDINGS = OpenGLContext::MAX_BUFFER_BINDINGS;
+    static constexpr size_t MAX_IMAGE_UNIT_COUNT = OpenGLContext::MAX_IMAGE_UNIT_COUNT;
 
     explicit OpenGLState(OpenGLContext& context) noexcept;
     ~OpenGLState() noexcept override;
@@ -107,6 +108,8 @@ public:
 
            void unbindTexture(GLenum target, GLuint id) noexcept;
            void unbindTextureUnit(GLuint unit) noexcept;
+           void bindImageTexture(GLuint unit, GLuint id, GLint level, GLboolean layered,
+                   GLenum access, GLenum format) noexcept;
     inline void bindVertexArray(RenderPrimitive const* p) noexcept;
     inline void bindSampler(GLuint unit, GLuint sampler) noexcept;
            void unbindSampler(GLuint sampler) noexcept;
@@ -275,6 +278,21 @@ public:
                 GLuint id = 0;
             } units[MAX_TEXTURE_UNIT_COUNT];
         } textures;
+
+        struct ImageBinding {
+            GLuint id = 0;
+            GLint level = 0;
+            GLboolean layered = GL_FALSE;
+            GLenum access = 0;
+            GLenum format = 0;
+            bool operator!=(ImageBinding const& rhs) const noexcept {
+                return id != rhs.id || level != rhs.level || layered != rhs.layered ||
+                       access != rhs.access || format != rhs.format;
+            }
+        };
+        struct {
+            ImageBinding units[MAX_IMAGE_UNIT_COUNT];
+        } images;
 
         struct {
             GLint row_length = 0;

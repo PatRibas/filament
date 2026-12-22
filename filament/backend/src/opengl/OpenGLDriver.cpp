@@ -1137,6 +1137,9 @@ void OpenGLDriver::createTextureCommon(OpenGLState& gl, Handle<HwTexture> th, Sa
     } else if (any(usage & TextureUsage::UPLOADABLE)) {
         // if we have the uploadable flag, we also need to use a texture
         usage |= TextureUsage::SAMPLEABLE;
+    } else if (any(usage & TextureUsage::STORAGE)) {
+        // glBindImageTexture requires an immutable texture object (not a renderbuffer)
+        usage |= TextureUsage::SAMPLEABLE;
     } else if (target != SamplerType::SAMPLER_2D) {
         // renderbuffers can only be 2D
         usage |= TextureUsage::SAMPLEABLE;
@@ -2952,7 +2955,61 @@ bool OpenGLDriver::isTextureFormatSupported(TextureFormat const format) {
 }
 
 bool OpenGLDriver::isImageFormatSupported(TextureFormat const format) {
+#if defined(__EMSCRIPTEN__)
     return false;
+#else
+    if (!mContext.supportsCompute()) {
+        return false;
+    }
+    switch (format) {
+        // Formats supported in both OpenGL ES 3.1+ (Table 8.27) and OpenGL 4.3+ (Table 8.26).
+        case TextureFormat::RGBA32F:
+        case TextureFormat::RGBA16F:
+        case TextureFormat::R32F:
+        case TextureFormat::RGBA32UI:
+        case TextureFormat::RGBA16UI:
+        case TextureFormat::RGBA8UI:
+        case TextureFormat::R32UI:
+        case TextureFormat::RGBA32I:
+        case TextureFormat::RGBA16I:
+        case TextureFormat::RGBA8I:
+        case TextureFormat::R32I:
+        case TextureFormat::RGBA8:
+        case TextureFormat::RGBA8_SNORM:
+            return true;
+
+        // Additional formats supported in Desktop OpenGL 4.3+ (Table 8.26).
+        case TextureFormat::RG32F:
+        case TextureFormat::RG16F:
+        case TextureFormat::R11F_G11F_B10F:
+        case TextureFormat::R16F:
+        case TextureFormat::RG32UI:
+        case TextureFormat::RG16UI:
+        case TextureFormat::RG8UI:
+        case TextureFormat::R16UI:
+        case TextureFormat::R8UI:
+        case TextureFormat::RG32I:
+        case TextureFormat::RG16I:
+        case TextureFormat::RG8I:
+        case TextureFormat::R16I:
+        case TextureFormat::R8I:
+        case TextureFormat::RGBA16:
+        case TextureFormat::RGB10_A2:
+        case TextureFormat::RG16:
+        case TextureFormat::RG8:
+        case TextureFormat::R16:
+        case TextureFormat::R8:
+        case TextureFormat::RGBA16_SNORM:
+        case TextureFormat::RG16_SNORM:
+        case TextureFormat::RG8_SNORM:
+        case TextureFormat::R16_SNORM:
+        case TextureFormat::R8_SNORM:
+            return mContext.isAtLeastGL<4, 3>();
+
+        default:
+            return false;
+    }
+#endif
 }
 
 bool OpenGLDriver::isTextureSwizzleSupported() {

@@ -172,6 +172,8 @@ OpenGLContext::OpenGLContext(OpenGLPlatform& platform,
                 &gets.uniform_buffer_offset_alignment);
 #if defined(BACKEND_OPENGL_LEVEL_GLES31)
         if (supportsCompute()) {
+            glGetIntegerv(GL_MAX_IMAGE_UNITS,
+                    &gets.max_image_units);
             glGetIntegerv(GL_SHADER_STORAGE_BUFFER_OFFSET_ALIGNMENT,
                     &gets.shader_storage_buffer_offset_alignment);
         }

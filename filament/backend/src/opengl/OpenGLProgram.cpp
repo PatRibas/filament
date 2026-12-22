@@ -179,6 +179,7 @@ void OpenGLProgram::initializeProgramState(OpenGLState& gls, GLuint program,
     GLuint binding = 0;
 #if defined(BACKEND_OPENGL_LEVEL_GLES31) && defined(BACKEND_OPENGL_VERSION_GL)
     GLuint ssboBinding = 0;
+    GLuint imageUnit = 0;
 #endif
 
     // needed for samplers
@@ -328,8 +329,33 @@ void OpenGLProgram::initializeProgramState(OpenGLState& gls, GLuint program,
                 case DescriptorType::STORAGE_IMAGE_2D_ARRAY_UINT:
                 case DescriptorType::STORAGE_IMAGE_3D_FLOAT:
                 case DescriptorType::STORAGE_IMAGE_3D_INT:
-                case DescriptorType::STORAGE_IMAGE_3D_UINT:
+                case DescriptorType::STORAGE_IMAGE_3D_UINT: {
+#if defined(BACKEND_OPENGL_LEVEL_GLES31)
+                    if (!entry.name.empty() && gls.supportsCompute()) {
+                        GLint const loc = glGetUniformLocation(program, entry.name.c_str());
+                        if (loc >= 0) {
+#if defined(BACKEND_OPENGL_VERSION_GL)
+                            if (UTILS_LIKELY(imageUnit < OpenGLState::MAX_IMAGE_UNIT_COUNT &&
+                                             imageUnit < GLuint(gls.gets.max_image_units))) {
+                                mBindingMap.insert(set, entry.binding, { imageUnit, entry.type });
+                                glUniform1i(loc, GLint(imageUnit));
+                                ++imageUnit;
+                            }
+#else
+                            GLint unit = 0;
+                            glGetUniformiv(program, loc, &unit);
+                            if (UTILS_LIKELY(unit >= 0 &&
+                                             GLuint(unit) < OpenGLState::MAX_IMAGE_UNIT_COUNT &&
+                                             unit < gls.gets.max_image_units)) {
+                                mBindingMap.insert(
+                                        set, entry.binding, { GLuint(unit), entry.type });
+                            }
+#endif
+                        }
+                    }
+#endif
                     break;
+                }
             }
         }
         CHECK_GL_ERROR()

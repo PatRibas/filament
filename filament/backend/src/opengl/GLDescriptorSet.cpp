@@ -138,8 +138,20 @@ GLDescriptorSet::GLDescriptorSet(OpenGLState& gl, DescriptorSetLayoutHandle dslh
             case DescriptorType::STORAGE_IMAGE_2D_ARRAY_UINT:
             case DescriptorType::STORAGE_IMAGE_3D_FLOAT:
             case DescriptorType::STORAGE_IMAGE_3D_INT:
-            case DescriptorType::STORAGE_IMAGE_3D_UINT:
+            case DescriptorType::STORAGE_IMAGE_3D_UINT: {
+#if defined(BACKEND_OPENGL_LEVEL_GLES31)
+                GLenum const access = any(entry.flags & DescriptorFlags::READ_ONLY)
+                        ? GL_READ_ONLY
+                        : (any(entry.flags & DescriptorFlags::WRITE_ONLY)
+                                  ? GL_WRITE_ONLY
+                                  : GL_READ_WRITE);
+#else
+                GLenum const access = 0;
+#endif
+                GLboolean const layered = is2dTypeDescriptor(entry.type) ? GL_FALSE : GL_TRUE;
+                desc.emplace<StorageImage>(StorageImage{ .access = access, .layered = layered });
                 break;
+            }
         }
     }
 }
@@ -243,6 +255,8 @@ void GLDescriptorSet::update(OpenGLState& gl, HandleAllocatorGL& handleAllocator
             } else {
                 arg.params = params;
             }
+        } else if constexpr (std::is_same_v<T, StorageImage>) {
+            arg.handle = th;
         } else {
             // User asked to update the wrong type of descriptor. This should never happen
             // because we're checking that on the filament side
@@ -333,7 +347,7 @@ void GLDescriptorSet::bind(
             if constexpr (std::is_same_v<T, std::monostate>) {
                 // Unpopulated slot in a sparse or empty descriptor set layout.
             } else if constexpr (std::is_same_v<T, Buffer>) {
-                if (UTILS_VERY_LIKELY(!p.isSampler(set, binding))) {
+                if (UTILS_VERY_LIKELY(p.isBuffer(set, binding))) {
                     GLuint const bindingPoint = p.getBufferBinding(set, binding);
                     GLintptr const offset = arg.offset;
                     assert_invariant(arg.id || (!arg.size && !offset));
@@ -341,7 +355,7 @@ void GLDescriptorSet::bind(
                 }
             } else if constexpr (std::is_same_v<T, DynamicBuffer>) {
                 GLintptr const offset = arg.offset + offsets[dynamicOffsetIndex++];
-                if (UTILS_VERY_LIKELY(!p.isSampler(set, binding))) {
+                if (UTILS_VERY_LIKELY(p.isBuffer(set, binding))) {
                     GLuint const bindingPoint = p.getBufferBinding(set, binding);
                     assert_invariant(arg.id || (!arg.size && !offset));
                     gl.bindBufferRange(arg.target, bindingPoint, arg.id, offset, arg.size);
@@ -351,7 +365,7 @@ void GLDescriptorSet::bind(
                 if (arg.dynamicOffset) {
                     offset += offsets[dynamicOffsetIndex++];
                 }
-                if (arg.bo && UTILS_VERY_LIKELY(!p.isSampler(set, binding))) {
+                if (arg.bo && UTILS_VERY_LIKELY(p.isBuffer(set, binding))) {
                     GLuint const bindingPoint = p.getBufferBinding(set, binding);
                     p.updateUniforms(bindingPoint, arg.bo->gl.id, arg.bo->gl.buffer,
                             arg.bo->byteCount, arg.bo->age, offset);
@@ -454,6 +468,22 @@ void GLDescriptorSet::bind(
                 } else {
                     gl.unbindTextureUnit(unit);
                 }
+            } else if constexpr (std::is_same_v<T, StorageImage>) {
+#if defined(BACKEND_OPENGL_LEVEL_GLES31)
+                if (UTILS_VERY_UNLIKELY(!p.isStorageImage(set, binding))) {
+                    return;
+                }
+                GLuint const unit = p.getImageUnit(set, binding);
+                if (arg.handle) {
+                    GLTexture const* const t = handleAllocator.handle_cast<GLTexture*>(arg.handle);
+                    GLint const level = t->gl.baseLevel <= t->gl.maxLevel
+                            ? GLint(t->gl.baseLevel) : 0;
+                    gl.bindImageTexture(
+                            unit, t->gl.id, level, arg.layered, arg.access, t->gl.internalFormat);
+                } else {
+                    gl.bindImageTexture(unit, 0, 0, GL_FALSE, GL_READ_WRITE, GL_RGBA8);
+                }
+#endif
             }
         }, entry.desc);
     });

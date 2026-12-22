@@ -34,11 +34,18 @@
 namespace filament::backend {
 
 class BindingMap {
-    struct CompressedBinding {
-        // this is in fact a GLuint, but we only want 8-bits
-        uint8_t binding : 7;
-        uint8_t sampler : 1;
+    enum class Kind : uint8_t {
+        BUFFER = 0,
+        SAMPLER = 1,
+        IMAGE = 2,
     };
+
+    struct CompressedBinding {
+        // this is in fact a GLuint, but we only want 8-bits (MAX_SAMPLER_COUNT == 62 < 64)
+        uint8_t binding : 6;
+        uint8_t kind : 2;
+    };
+    static_assert(sizeof(CompressedBinding) == 1);
 
     CompressedBinding (*mStorage)[MAX_DESCRIPTOR_COUNT];
 
@@ -69,22 +76,26 @@ public:
     void insert(descriptor_set_t set, descriptor_binding_t binding, Binding entry) noexcept {
         assert_invariant(set < MAX_DESCRIPTOR_SET_COUNT);
         assert_invariant(binding < MAX_DESCRIPTOR_COUNT);
-        assert_invariant(entry.binding < 128); // we reserve 1 bit for the type right now
+        assert_invariant(entry.binding < 64); // we reserve 2 bits for the kind
         // `binding` originates from the material file (see ChunkDescriptorBindingsInfo), which
         // could be malicious or broken, so the asserts above are not sufficient. Silently drop
         // out-of-range descriptors instead of corrupting memory: the descriptor simply won't be
         // active for this program, and get() below can then never be called with it.
         if (UTILS_VERY_UNLIKELY(set >= MAX_DESCRIPTOR_SET_COUNT ||
                                 binding >= MAX_DESCRIPTOR_COUNT ||
-                                entry.binding >= 128)) {
+                                entry.binding >= 64)) {
             return;
         }
-        mStorage[set][binding] = { uint8_t(entry.binding),
-                                   DescriptorSetLayoutDescriptor::isSampler(entry.type) };
+        Kind const kind = DescriptorSetLayoutDescriptor::isSampler(entry.type)
+                ? Kind::SAMPLER
+                : (DescriptorSetLayoutDescriptor::isStorageImage(entry.type)
+                          ? Kind::IMAGE
+                          : Kind::BUFFER);
+        mStorage[set][binding] = { uint8_t(entry.binding), uint8_t(kind) };
         mActiveDescriptors[set].set(binding);
     }
 
-    // In both get() and isSampler(), `set` is bounded by MAX_DESCRIPTOR_SET_COUNT by the caller
+    // In get() and is*(), `set` is bounded by MAX_DESCRIPTOR_SET_COUNT by the caller
     // and `binding` must be a bit set in getActiveDescriptors(set), which insert() guarantees is
     // always less than MAX_DESCRIPTOR_COUNT (== bitset64::BIT_COUNT).
     GLuint get(descriptor_set_t set, descriptor_binding_t binding) const noexcept {
@@ -93,10 +104,22 @@ public:
         return mStorage[set][binding].binding;
     }
 
+    bool isBuffer(descriptor_set_t set, descriptor_binding_t binding) const noexcept {
+        assert_invariant(set < MAX_DESCRIPTOR_SET_COUNT);
+        assert_invariant(binding < MAX_DESCRIPTOR_COUNT);
+        return Kind(mStorage[set][binding].kind) == Kind::BUFFER;
+    }
+
     bool isSampler(descriptor_set_t set, descriptor_binding_t binding) const noexcept {
         assert_invariant(set < MAX_DESCRIPTOR_SET_COUNT);
         assert_invariant(binding < MAX_DESCRIPTOR_COUNT);
-        return bool(mStorage[set][binding].sampler);
+        return Kind(mStorage[set][binding].kind) == Kind::SAMPLER;
+    }
+
+    bool isStorageImage(descriptor_set_t set, descriptor_binding_t binding) const noexcept {
+        assert_invariant(set < MAX_DESCRIPTOR_SET_COUNT);
+        assert_invariant(binding < MAX_DESCRIPTOR_COUNT);
+        return Kind(mStorage[set][binding].kind) == Kind::IMAGE;
     }
 
     utils::bitset64 getActiveDescriptors(descriptor_set_t set) const noexcept {

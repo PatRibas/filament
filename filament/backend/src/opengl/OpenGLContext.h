@@ -46,6 +46,7 @@ public:
     static constexpr const size_t MAX_TEXTURE_UNIT_COUNT = MAX_SAMPLER_COUNT;
     static constexpr const size_t DUMMY_TEXTURE_BINDING = 7; // highest binding guaranteed to work with ES2
     static constexpr const size_t MAX_BUFFER_BINDINGS = 32;
+    static constexpr const size_t MAX_IMAGE_UNIT_COUNT = 16;
     typedef math::details::TVec4<GLint> vec4gli;
     typedef math::details::TVec2<GLclampf> vec2glf;
 
@@ -143,8 +144,8 @@ public:
     bool supportsCompute() const noexcept {
 #if defined(BACKEND_OPENGL_LEVEL_GLES31)
 #   if defined(__ANDROID__) && !defined(FILAMENT_SILENCE_NOT_SUPPORTED_BY_ES2)
-        if (!glext::glDispatchCompute || !glext::glGetProgramResourceIndex ||
-                !glext::glGetProgramResourceiv) {
+        if (!glext::glDispatchCompute || !glext::glBindImageTexture ||
+                !glext::glGetProgramResourceIndex || !glext::glGetProgramResourceiv) {
             return false;
         }
 #   endif
@@ -170,6 +171,7 @@ public:
         GLint max_compute_shader_storage_blocks;
         GLint max_draw_buffers;
         GLint max_fragment_shader_storage_blocks;
+        GLint max_image_units;
         GLint max_renderbuffer_size;
         GLint max_samples;
         GLint max_shader_storage_buffer_bindings;

@@ -321,7 +321,39 @@ void OpenGLState::unbindTexture(
                 unbindTextureUnit(unit);
             }
         }
+#if defined(BACKEND_OPENGL_LEVEL_GLES31)
+        for (GLuint unit = 0; unit < MAX_IMAGE_UNIT_COUNT; unit++) {
+            if (state.images.units[unit].id == texture_id) {
+                bindImageTexture(unit, 0, 0, GL_FALSE, GL_READ_WRITE, GL_RGBA8);
+            }
+        }
+#endif
     }
+}
+
+void OpenGLState::bindImageTexture(GLuint unit, GLuint id, GLint level, GLboolean layered,
+        GLenum access, GLenum format) noexcept {
+#if defined(BACKEND_OPENGL_LEVEL_GLES31)
+#if defined(__ANDROID__) && !defined(FILAMENT_SILENCE_NOT_SUPPORTED_BY_ES2)
+    using glext::glBindImageTexture;
+#endif
+    if (UTILS_VERY_UNLIKELY(!supportsCompute() ||
+                            unit >= MAX_IMAGE_UNIT_COUNT ||
+                            unit >= GLuint(gets.max_image_units))) {
+        return;
+    }
+    State::ImageBinding const expected{ id, level, layered, access, format };
+    update_state(state.images.units[unit], expected, [&]() {
+        glBindImageTexture(unit, id, level, layered, 0, access, format);
+    });
+#else
+    (void)unit;
+    (void)id;
+    (void)level;
+    (void)layered;
+    (void)access;
+    (void)format;
+#endif
 }
 
 void OpenGLState::unbindTextureUnit(GLuint unit) noexcept {
@@ -604,6 +636,19 @@ void OpenGLState::syncState() noexcept {
         }
     }
     glActiveTexture(GL_TEXTURE0 + state.textures.active);
+
+    state.images = {};
+#if defined(BACKEND_OPENGL_LEVEL_GLES31)
+#if defined(__ANDROID__) && !defined(FILAMENT_SILENCE_NOT_SUPPORTED_BY_ES2)
+    using glext::glBindImageTexture;
+#endif
+    if (supportsCompute()) {
+        size_t const maxUnits = std::min(size_t(gets.max_image_units), MAX_IMAGE_UNIT_COUNT);
+        for (size_t unit = 0; unit < maxUnits; ++unit) {
+            glBindImageTexture(GLuint(unit), 0, 0, GL_FALSE, 0, GL_READ_WRITE, GL_RGBA8);
+        }
+    }
+#endif
 
     // state.unpack
     glPixelStorei(GL_UNPACK_ALIGNMENT, state.unpack.alignment);

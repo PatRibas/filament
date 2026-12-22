@@ -126,6 +126,14 @@ private:
         SamplerParams params{};                 // 4
         float anisotropy = 1.0f;                // 4
     };
+
+    // A storage image descriptor
+    struct StorageImage {
+        TextureHandle handle;                   // 4
+        GLenum access = 0;                      // 4
+        GLboolean layered = GL_FALSE;           // 1
+    };
+
     struct Descriptor {
         std::variant<
                 std::monostate,
@@ -134,7 +142,8 @@ private:
                 BufferGLES2,
                 Sampler,
                 SamplerWithAnisotropyWorkaround,
-                SamplerGLES2> desc;
+                SamplerGLES2,
+                StorageImage> desc;
     };
     static_assert(sizeof(Descriptor) <= 32);
 

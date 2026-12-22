@@ -82,10 +82,21 @@ public:
         return mBindingMap.get(set, binding);
     }
 
+    bool isBuffer(descriptor_set_t set, descriptor_binding_t binding) const noexcept {
+        return mBindingMap.isBuffer(set, binding);
+    }
+
     bool isSampler(descriptor_set_t set, descriptor_binding_t binding) const noexcept {
         return mBindingMap.isSampler(set, binding);
     }
 
+    bool isStorageImage(descriptor_set_t set, descriptor_binding_t binding) const noexcept {
+        return mBindingMap.isStorageImage(set, binding);
+    }
+
+    GLuint getImageUnit(descriptor_set_t set, descriptor_binding_t binding) const noexcept {
+        return mBindingMap.get(set, binding);
+    }
     utils::bitset64 getActiveDescriptors(descriptor_set_t set) const noexcept {
         return mBindingMap.getActiveDescriptors(set);
     }

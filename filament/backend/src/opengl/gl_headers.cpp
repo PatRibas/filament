@@ -79,6 +79,7 @@ PFNGLFRAMEBUFFERTEXTUREMULTISAMPLEMULTIVIEWOVRPROC glFramebufferTextureMultisamp
 // On Android, If we want to support a build system less than ANDROID_API 21, we need to
 // use getProcAddress for ES3.1 and above entry points.
 PFNGLDISPATCHCOMPUTEPROC glDispatchCompute;
+PFNGLBINDIMAGETEXTUREPROC glBindImageTexture;
 PFNGLGETPROGRAMRESOURCEINDEXPROC glGetProgramResourceIndex;
 PFNGLGETPROGRAMRESOURCEIVPROC glGetProgramResourceiv;
 #endif
@@ -135,6 +136,7 @@ void importGLESExtensionsEntryPoints() {
 #endif
 #if defined(__ANDROID__) && !defined(FILAMENT_SILENCE_NOT_SUPPORTED_BY_ES2)
         getProcAddress(glDispatchCompute, "glDispatchCompute");
+        getProcAddress(glBindImageTexture, "glBindImageTexture");
         getProcAddress(glGetProgramResourceIndex, "glGetProgramResourceIndex");
         getProcAddress(glGetProgramResourceiv, "glGetProgramResourceiv");
 #endif

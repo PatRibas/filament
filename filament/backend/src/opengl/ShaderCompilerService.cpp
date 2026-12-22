@@ -811,6 +811,9 @@ void ShaderCompilerService::cancelPendingSynchronousProgram(program_token_t cons
                 break;
             case ShaderStage::COMPUTE:
 #if defined(BACKEND_OPENGL_LEVEL_GLES31)
+                if (!context.supportsCompute()) {
+                    continue;
+                }
                 glShaderType = GL_COMPUTE_SHADER;
 #else
                 continue;
@@ -839,8 +842,9 @@ void ShaderCompilerService::cancelPendingSynchronousProgram(program_token_t cons
             // functions
             auto [version, prolog, body] = splitShaderSource({ shader_src, shader_len });
 
-            // enable ESSL 3.10 if available
-            if (context.isAtLeastGLES<3, 1>()) {
+            // enable ESSL 3.10 if available (preserving #version 320 es on GLES 3.2+)
+            if (context.isAtLeastGLES<3, 1>() &&
+                    !(context.isAtLeastGLES<3, 2>() && version.starts_with("#version 320 es"))) {
                 version = "#version 310 es\n";
             }
 
