@@ -73,6 +73,7 @@ constexpr uint32_t MAX_NUM_SYNCHRONOUS_PROGRAMS_PER_FRAME = 1;
 
 static CString to_string(bool const b) { return CString{ b ? "true" : "false" }; }
 static CString to_string(int const i) { return utils::to_string(i); }
+static CString to_string(uint32_t const u) { return utils::to_string(u) + "u"; }
 static CString to_string(float const f) { return "float(" + utils::to_string(f) + ")"; }
 
 static void logCompilationError(ShaderStage shaderType, const char* name, GLuint shaderId,

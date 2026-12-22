@@ -26,7 +26,6 @@ static std::string_view jsonMaterialSourceSimple(R"(
 material {
     name: test_compute,
     domain: compute,
-    groupSize: [8, 8, 1],
     images: [
         {
             name: outputImage,
@@ -639,6 +638,18 @@ TEST(TestParseAndComputeMaterial, SurfaceMaterialSharesIncludedBuffersAndSupport
     EXPECT_TRUE(builder.build(js).isValid());
     js.emancipate();
     filamat::MaterialBuilder::shutdown();
+}
+
+TEST(TestParseAndComputeMaterial, ComputeMaterialWithoutGroupSizeCompiles) {
+    expectValidComputeMaterial(R"(
+        material {
+            name: test_no_group_size_in_mat,
+            domain: compute
+        }
+        compute {
+            void compute() {}
+        }
+    )");
 }
 
 TEST(TestParseAndComputeMaterial, ComputeGettersCompile) {

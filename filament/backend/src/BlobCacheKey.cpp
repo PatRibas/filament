@@ -41,6 +41,12 @@ uint64_t BlobCacheKey::computeProgramId(Program const& program) noexcept {
         h = utils::hash::combine(h,
                 hasher({ reinterpret_cast<char const*>(source.data()), source.size() }));
     }
+    math::uint3 const groupSize = program.getComputeGroupSize();
+    if (groupSize.x != 0 || groupSize.y != 0 || groupSize.z != 0) {
+        h = utils::hash::combine(h, size_t(groupSize.x));
+        h = utils::hash::combine(h, size_t(groupSize.y));
+        h = utils::hash::combine(h, size_t(groupSize.z));
+    }
     return h;
 }
 

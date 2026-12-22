@@ -73,7 +73,6 @@ struct UTILS_PUBLIC MaterialInfo {
     filament::ShaderQuality quality;
     filament::backend::FeatureLevel featureLevel;
     filament::backend::StereoscopicType stereoscopicType;
-    filament::math::uint3 groupSize;
 
     struct Buffer {
         utils::CString name;

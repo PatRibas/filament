@@ -45,6 +45,8 @@
 #include <backend/DriverEnums.h>
 #include <backend/Program.h>
 
+#include <math/vec3.h>
+
 #include <private/utils/Tracing.h>
 
 #include <utils/BitmaskEnum.h>
@@ -61,6 +63,7 @@
 #include <algorithm>
 #include <array>
 #include <new>
+#include <optional>
 #include <string_view>
 #include <unordered_map>
 #include <utility>
@@ -83,6 +86,21 @@ bool shouldEnableBatching(FEngine& engine, UboBatchingMode batchingMode, Materia
            domain == MaterialDomain::SURFACE;
 }
 
+math::uint3 resolveAutomaticGroupSize(FEngine const& engine, WorkGroupDomains const domain) noexcept {
+    bool const isMobile = engine.getShaderModel() == ShaderModel::MOBILE;
+    switch (domain) {
+        case WorkGroupDomains::WORK_GROUP_1D:
+            return isMobile ? math::uint3{ 32, 1, 1 } : math::uint3{ 64, 1, 1 };
+        case WorkGroupDomains::WORK_GROUP_2D:
+            return isMobile ? math::uint3{ 8, 4, 1 } : math::uint3{ 8, 8, 1 };
+        case WorkGroupDomains::WORK_GROUP_3D:
+            return isMobile ? math::uint3{ 4, 4, 2 } : math::uint3{ 4, 4, 4 };
+        case WorkGroupDomains::WORK_GROUP_UNSET:
+            break;
+    }
+    return { 1, 1, 1 };
+}
+
 } // anonymous namespace
 
 struct Material::BuilderDetails {
@@ -93,6 +111,8 @@ struct Material::BuilderDetails {
     int32_t mShBandsCount = 3;
     Builder::ShadowSamplingQuality mShadowSamplingQuality = Builder::ShadowSamplingQuality::LOW;
     UboBatchingMode mUboBatchingMode = UboBatchingMode::DEFAULT;
+    std::optional<math::uint3> mGroupSize;
+    WorkGroupDomains mWorkGroupDomain = WorkGroupDomains::WORK_GROUP_UNSET;
     std::unordered_map<
         CString,
         std::variant<int32_t, float, bool>> mConstantSpecializations;
@@ -135,6 +155,16 @@ Material::Builder& Material::Builder::uboBatching(UboBatchingMode const mode) no
     return *this;
 }
 
+Material::Builder& Material::Builder::groupSize(math::uint3 const groupSize) noexcept {
+    mImpl->mGroupSize = groupSize;
+    return *this;
+}
+
+Material::Builder& Material::Builder::groupSizeAutomatic(WorkGroupDomains const domain) noexcept {
+    mImpl->mWorkGroupDomain = domain;
+    return *this;
+}
+
 template<typename T, typename>
 Material::Builder& Material::Builder::constant(const char* name, size_t nameLength, T value) {
     FILAMENT_CHECK_PRECONDITION(name != nullptr) << "name cannot be null";
@@ -172,6 +202,24 @@ FMaterial::FMaterial(FEngine& engine, const Builder& builder, MaterialDefinition
                   definition.materialDomain)),
           mEngine(engine),
           mMaterialId(engine.getMaterialId()) {
+    bool const hasExplicitGroupSize = builder->mGroupSize.has_value();
+    bool const hasAutomaticGroupSize =
+            builder->mWorkGroupDomain != WorkGroupDomains::WORK_GROUP_UNSET;
+    FILAMENT_CHECK_PRECONDITION(!(hasExplicitGroupSize && hasAutomaticGroupSize))
+            << "Material::Builder::groupSize and groupSizeAutomatic are mutually exclusive.";
+
+    if (definition.materialDomain == MaterialDomain::COMPUTE) {
+        FILAMENT_CHECK_PRECONDITION(hasExplicitGroupSize || hasAutomaticGroupSize)
+                << "Compute materials must specify either groupSize or groupSizeAutomatic.";
+        if (hasExplicitGroupSize) {
+            mGroupSize = *builder->mGroupSize;
+            FILAMENT_CHECK_PRECONDITION(
+                    mGroupSize.x >= 1 && mGroupSize.y >= 1 && mGroupSize.z >= 1)
+                    << "Compute groupSize components must be >= 1.";
+        } else {
+            mGroupSize = resolveAutomaticGroupSize(engine, builder->mWorkGroupDomain);
+        }
+    }
 
     FILAMENT_CHECK_PRECONDITION(!mUseUboBatching || engine.isUboBatchingEnabled())
             << "UBO batching is not enabled.";
@@ -575,7 +623,7 @@ FixedCapacityVector<Program::SpecializationConstant> FMaterial::processSpecializ
                 break;
         }
         uint32_t const index = pos->second + CONFIG_MAX_INTERNAL_SPEC_CONSTANTS;
-        specializationConstants[index] = value;
+        std::visit([&](auto v) { specializationConstants[index] = v; }, value);
     }
     return specializationConstants;
 }

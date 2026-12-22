@@ -25,6 +25,7 @@
 #include <private/filament/Variant.h>
 
 #include <backend/DriverEnums.h>
+#include <backend/Program.h>
 
 #include <utils/sstream.h>
 
@@ -134,10 +135,28 @@ io::sstream& CodeGenerator::generateCommonProlog(io::sstream& out, ShaderStage c
     }
 
     if (stage == ShaderStage::COMPUTE) {
-        out << "layout(local_size_x = " << material.groupSize.x
-            << ", local_size_y = " <<  material.groupSize.y
-            << ", local_size_z = " <<  material.groupSize.z
-            << ") in;\n\n";
+        if (mTargetLanguage == MaterialBuilderBase::TargetLanguage::SPIRV) {
+            out << "layout(local_size_x_id = " << Program::COMPUTE_GROUP_SIZE_SPEC_ID_X
+                << ", local_size_y_id = " << Program::COMPUTE_GROUP_SIZE_SPEC_ID_Y
+                << ", local_size_z_id = " << Program::COMPUTE_GROUP_SIZE_SPEC_ID_Z
+                << ") in;\n\n";
+        } else {
+            for (uint32_t const id : {
+                    Program::COMPUTE_GROUP_SIZE_SPEC_ID_X,
+                    Program::COMPUTE_GROUP_SIZE_SPEC_ID_Y,
+                    Program::COMPUTE_GROUP_SIZE_SPEC_ID_Z }) {
+                out << "#ifndef SPIRV_CROSS_CONSTANT_ID_" << id << "\n"
+                    << "#define SPIRV_CROSS_CONSTANT_ID_" << id << " 1u\n"
+                    << "#endif\n";
+            }
+            out << "layout(local_size_x = SPIRV_CROSS_CONSTANT_ID_"
+                << Program::COMPUTE_GROUP_SIZE_SPEC_ID_X
+                << ", local_size_y = SPIRV_CROSS_CONSTANT_ID_"
+                << Program::COMPUTE_GROUP_SIZE_SPEC_ID_Y
+                << ", local_size_z = SPIRV_CROSS_CONSTANT_ID_"
+                << Program::COMPUTE_GROUP_SIZE_SPEC_ID_Z
+                << ") in;\n\n";
+        }
     }
 
     switch (mShaderModel) {

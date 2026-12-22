@@ -28,6 +28,7 @@ namespace {
 
 struct SpecializationConstantFormatter {
     utils::CString operator()(int32_t const value) const { return utils::to_string(value); }
+    utils::CString operator()(uint32_t const value) const { return utils::to_string(value) + "u"; }
     utils::CString operator()(float const value) const { return utils::to_string(value); }
     utils::CString operator()(bool const value) const {
         return utils::CString(value ? "true" : "false");

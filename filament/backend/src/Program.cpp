@@ -104,6 +104,11 @@ Program& Program::multiview(bool const multiview) noexcept {
     return *this;
 }
 
+Program& Program::computeGroupSize(math::uint3 const groupSize) noexcept {
+    mComputeGroupSize = groupSize;
+    return *this;
+}
+
 io::ostream& operator<<(io::ostream& out, const Program& builder) {
     out << "Program{";
     if (builder.mLogger) {

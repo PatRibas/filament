@@ -309,7 +309,7 @@ void rebindImageSamplerForWGSL(std::vector<uint32_t> &spirv) {
 
     std::set<uint32_t> samplerTargetIDs;
 
-    auto pass = [&](uint32_t targetOp, std::function<void(uint32_t)> f) {
+    auto pass = [&](uint32_t targetOp, auto&& f) {
         for (uint32_t cursor = HEADER_SIZE, cursorEnd = dataSize; cursor < cursorEnd;) {
             uint32_t const firstWord = data[cursor];
             uint32_t const wordCount = firstWord >> 16;
@@ -342,20 +342,47 @@ void rebindImageSamplerForWGSL(std::vector<uint32_t> &spirv) {
     });
 
     // Write out the offset bindings: sampler = 2 * id + 1 and texture = 2 * id.
+    bool hasWorkgroupSizeBuiltin = false;
     pass(spv::Op::OpDecorate, [&](uint32_t pos) {
+        uint32_t const targetVar = data[pos];
         uint32_t const type = data[pos + 1];
         if (type == spv::Decoration::DecorationBinding) {
-            uint32_t const targetVar = data[pos];
             if (samplerTargetIDs.find(targetVar) != samplerTargetIDs.end()) {
                 data[pos + 2] = data[pos + 2] * 2 + 1;
             } else {
                 data[pos + 2] = data[pos + 2] * 2;
             }
+        } else if (type == spv::Decoration::DecorationBuiltIn &&
+                data[pos + 2] == spv::BuiltIn::BuiltInWorkgroupSize) {
+            hasWorkgroupSizeBuiltin = true;
         }
     });
+
+    if (hasWorkgroupSizeBuiltin) {
+        // Strip ExecutionMode LocalSize when BuiltIn WorkgroupSize is present so Tint's SPIR-V
+        // reader preserves the specialized workgroup_size overrides. Remove the instruction
+        // entirely rather than replacing with OpNop, because SPIR-V only permits OpNop inside
+        // basic blocks.
+        size_t writeCursor = HEADER_SIZE;
+        for (size_t readCursor = HEADER_SIZE; readCursor < dataSize;) {
+            uint32_t const firstWord = data[readCursor];
+            uint32_t const wordCount = firstWord >> 16;
+            uint32_t const op = firstWord & 0x0000FFFF;
+            bool const strip = op == spv::Op::OpExecutionMode && wordCount >= 3 &&
+                    data[readCursor + 2] == spv::ExecutionMode::ExecutionModeLocalSize;
+            if (!strip) {
+                if (writeCursor != readCursor) {
+                    std::copy_n(data + readCursor, wordCount, data + writeCursor);
+                }
+                writeCursor += wordCount;
+            }
+            readCursor += wordCount;
+        }
+        spirv.resize(writeCursor);
+    }
 }
 
-// External samplers are always user parameters, so they only live in the per-material set (or set 0 for
+// External samplers are always user parameters, so they live in the per-material set (or set 0 for
 // compute materials).
 std::vector<GLSLPostProcessor::ExternalSamplerBinding> collectExternalSamplers(
         GLSLPostProcessor::Config const& config) {

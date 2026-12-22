@@ -28,6 +28,9 @@ size_t ProgramSpecialization::hash() const noexcept {
     // Both specKey and dynamic constants (indices 16-31) track the same dynamic state.
     // Direct slice hashing is safe and fast because indices 16-31 are unmutated defaults during cache lookup.
     utils::hash::combine_fast(seed, specializationConstants.hash());
+    utils::hash::combine_fast(seed, computeGroupSize.x);
+    utils::hash::combine_fast(seed, computeGroupSize.y);
+    utils::hash::combine_fast(seed, computeGroupSize.z);
     return seed;
 }
 
@@ -39,6 +42,7 @@ bool ProgramSpecialization::operator==(ProgramSpecialization const& rhs) const n
     // safely avoids element-wise loop overhead because dynamic constants are unmutated defaults here.
     return definitionId == rhs.definitionId && variant == rhs.variant &&
            specKey == rhs.specKey &&
+           computeGroupSize == rhs.computeGroupSize &&
            specializationConstants == rhs.specializationConstants;
 }
 

@@ -1375,6 +1375,78 @@ TEST(Material, FeatureLevel0PackageHasNoEssl1MotionVectorsShaders) {
     EXPECT_FALSE(essl1.hasShader(sm, motionVectors, ShaderStage::FRAGMENT));
 }
 
+TEST(Material, ComputeGroupSizeExplicitAndAutomatic) {
+    Engine* engine = Engine::Builder()
+                             .backend(Engine::Backend::NOOP)
+                             .featureLevel(backend::FeatureLevel::FEATURE_LEVEL_3)
+                             .build();
+    ASSERT_NE(engine, nullptr);
+
+    std::string const computeCode(R"(
+        void compute() {
+            uint idx = getGlobalInvocationID().x;
+        }
+    )");
+
+    filamat::MaterialBuilder builder;
+    builder.init();
+    builder.name("ComputeGroupSizeTest");
+    builder.materialDomain(filamat::MaterialBuilder::MaterialDomain::COMPUTE);
+    builder.featureLevel(backend::FeatureLevel::FEATURE_LEVEL_3);
+    builder.material(computeCode.c_str());
+
+    filamat::Package result = builder.build(engine->getJobSystem());
+    builder.shutdown();
+    ASSERT_TRUE(result.isValid());
+
+    Material* auto1dMaterial = Material::Builder()
+            .package(result.getData(), result.getSize())
+            .groupSizeAutomatic(WorkGroupDomains::WORK_GROUP_1D)
+            .build(*engine);
+    ASSERT_NE(auto1dMaterial, nullptr);
+    math::uint3 const auto1dSize = auto1dMaterial->getGroupSize();
+    EXPECT_TRUE(auto1dSize == (math::uint3{ 64, 1, 1 }) || auto1dSize == (math::uint3{ 32, 1, 1 }));
+    EXPECT_EQ(auto1dMaterial->getDefaultInstance()->getGroupSize(), auto1dSize);
+
+    MaterialInstance* auto1dInstance = auto1dMaterial->createInstance("auto1d_inst");
+    ASSERT_NE(auto1dInstance, nullptr);
+    EXPECT_EQ(auto1dInstance->getGroupSize(), auto1dSize);
+
+    Material* auto2dMaterial = Material::Builder()
+            .package(result.getData(), result.getSize())
+            .groupSizeAutomatic(WorkGroupDomains::WORK_GROUP_2D)
+            .build(*engine);
+    ASSERT_NE(auto2dMaterial, nullptr);
+    math::uint3 const auto2dSize = auto2dMaterial->getGroupSize();
+    EXPECT_TRUE(auto2dSize == (math::uint3{ 8, 8, 1 }) || auto2dSize == (math::uint3{ 8, 4, 1 }));
+    EXPECT_EQ(auto2dMaterial->getDefaultInstance()->getGroupSize(), auto2dSize);
+
+    Material* auto3dMaterial = Material::Builder()
+            .package(result.getData(), result.getSize())
+            .groupSizeAutomatic(WorkGroupDomains::WORK_GROUP_3D)
+            .build(*engine);
+    ASSERT_NE(auto3dMaterial, nullptr);
+    math::uint3 const auto3dSize = auto3dMaterial->getGroupSize();
+    EXPECT_TRUE(auto3dSize == (math::uint3{ 4, 4, 4 }) || auto3dSize == (math::uint3{ 4, 4, 2 }));
+    EXPECT_EQ(auto3dMaterial->getDefaultInstance()->getGroupSize(), auto3dSize);
+
+    Material* explicitMaterial = Material::Builder()
+            .package(result.getData(), result.getSize())
+            .groupSize({ 128, 4, 2 })
+            .build(*engine);
+    ASSERT_NE(explicitMaterial, nullptr);
+    EXPECT_EQ(explicitMaterial->getGroupSize(), (math::uint3{ 128, 4, 2 }));
+    EXPECT_EQ(explicitMaterial->getDefaultInstance()->getGroupSize(), (math::uint3{ 128, 4, 2 }));
+    EXPECT_EQ(auto1dMaterial->getGroupSize(), auto1dSize);
+
+    engine->destroy(auto1dInstance);
+    engine->destroy(explicitMaterial);
+    engine->destroy(auto3dMaterial);
+    engine->destroy(auto2dMaterial);
+    engine->destroy(auto1dMaterial);
+    Engine::destroy(engine);
+}
+
 TEST(Material, RendererDispatchCompute) {
     // NoopDriver reports FEATURE_LEVEL_1, so supply a minimal FL2 MockDriver to exercise dispatch.
     class ComputeMockDriver : public MockDriver {
@@ -1446,6 +1518,7 @@ TEST(Material, RendererDispatchCompute) {
 
     Material* computeMat = Material::Builder()
             .package(pkg.getData(), pkg.getSize())
+            .groupSize({ 16, 1, 1 })
             .build(*engine);
     ASSERT_NE(computeMat, nullptr);
     EXPECT_TRUE(computeMat->isStorageBuffer("ReadOnlySsbo"));

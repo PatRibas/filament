@@ -155,8 +155,8 @@ bool MetalShaderCompiler::isParallelShaderCompileSupported() const noexcept {
         auto const& specializationConstants = program.getSpecializationConstants();
         for (size_t i = 0; i < specializationConstants.size(); i++) {
             auto const& sc = specializationConstants[i];
-            const std::array<MTLDataType, 3> types{
-                    MTLDataTypeInt, MTLDataTypeFloat, MTLDataTypeBool };
+            const std::array<MTLDataType, 4> types{
+                    MTLDataTypeInt, MTLDataTypeFloat, MTLDataTypeBool, MTLDataTypeUInt };
             std::visit([i, constants, type = types[sc.index()]](auto&& arg) {
                 [constants setConstantValue:&arg
                                        type:type

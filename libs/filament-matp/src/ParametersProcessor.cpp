@@ -1017,35 +1017,6 @@ static Status processFeatureLevel(MaterialBuilder& builder, const JsonishValue& 
     return Status::ok();
 }
 
-static Status processGroupSizes(MaterialBuilder& builder, const JsonishValue& v) {
-    auto jsonArray = v.toJsonArray();
-
-    filament::math::uint3 groupSize{ 1, 1, 1 };
-    size_t index = 0;
-
-    for (auto value : jsonArray->getElements()) {
-        if (index >= 3) {
-            return Status::invalidArgument("groupSize: must be an array no larger than 3");
-        }
-        if (value->getType() == JsonishValue::Type::NUMBER) {
-            JsonishNumber const* const number = value->toJsonNumber();
-            float aFloat = number->getFloat();
-            if (aFloat > 0 && floor(aFloat) == aFloat) {
-                groupSize[index] = uint32_t(floor(aFloat));
-            } else {
-                io::sstream errorMessage;
-                errorMessage<< "groupSize: invalid value " << aFloat;
-                return Status::invalidArgument(errorMessage.c_str());
-            }
-            index++;
-            continue;
-        }
-        return Status::invalidArgument("groupSize must be an array of NUMBERs.");
-    }
-    builder.groupSize(groupSize);
-    return Status::ok();
-}
-
 static Status processStereoscopicType(MaterialBuilder& builder, const JsonishValue& value) {
     static const std::unordered_map<std::string_view, MaterialBuilder::StereoscopicType> strToEnum{
             { "multiview",  MaterialBuilder::StereoscopicType::MULTIVIEW },
@@ -1508,7 +1479,6 @@ ParametersProcessor::ParametersProcessor() {
     mParameters["quality"]                       = { &processQuality, Type::STRING };
     mParameters["customSurfaceShading"]          = { &processCustomSurfaceShading, Type::BOOL };
     mParameters["featureLevel"]                  = { &processFeatureLevel, Type::NUMBER };
-    mParameters["groupSize"]                     = { &processGroupSizes, Type::ARRAY };
     mParameters["stereoscopicType"]              = { &processStereoscopicType, Type::STRING };
     mParameters["useDefaultDepthVariant"]        = { &processUseDefaultDepthVariant, Type::BOOL };
     mParameters["isDefaultMaterial"]             = { &processIsDefaultMaterial, Type::BOOL };

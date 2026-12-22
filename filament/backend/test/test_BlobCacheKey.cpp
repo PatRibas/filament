@@ -185,4 +185,21 @@ TEST(BlobCacheKeyTest, ProgramIdTracksContent) {
     EXPECT_NE(base, BlobCacheKey::computeProgramId(makeProgram(FS, VS)));
 }
 
+TEST(BlobCacheKeyTest, ProgramIdTracksComputeGroupSize) {
+    static constexpr char const CS[] = "#version 310 es\nvoid main() {}\n";
+    auto makeCompute = [](math::uint3 groupSize) {
+        Program p;
+        p.shader(ShaderStage::COMPUTE, CS, sizeof(CS));
+        p.computeGroupSize(groupSize);
+        return p;
+    };
+
+    EXPECT_EQ(BlobCacheKey::computeProgramId(makeCompute({ 64, 1, 1 })),
+            BlobCacheKey::computeProgramId(makeCompute({ 64, 1, 1 })));
+    EXPECT_NE(BlobCacheKey::computeProgramId(makeCompute({ 64, 1, 1 })),
+            BlobCacheKey::computeProgramId(makeCompute({ 128, 1, 1 })));
+    EXPECT_NE(BlobCacheKey::computeProgramId(makeCompute({ 8, 8, 1 })),
+            BlobCacheKey::computeProgramId(makeCompute({ 8, 1, 8 })));
+}
+
 } // namespace filament::backend

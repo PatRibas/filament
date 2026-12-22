@@ -35,8 +35,9 @@
 #include <backend/DriverEnums.h>
 #include <backend/Program.h>
 
-#include <utils/compiler.h>
+#include <math/vec3.h>
 
+#include <utils/compiler.h>
 #include <tsl/robin_set.h>
 
 #include <array>
@@ -93,12 +94,14 @@ struct MaterialDefinition {
             utils::Slice<backend::Handle<backend::HwProgram>> programCache,
             MaterialParser const& parser,
             utils::Slice<const backend::Program::SpecializationConstant> specializationConstants,
+            math::uint3 computeGroupSize,
             bool isDefaultMaterial) const;
 
     void releasePrograms(FEngine& engine,
             utils::Slice<backend::Handle<backend::HwProgram>> programCache,
             MaterialParser const& parser,
             utils::Slice<const backend::Program::SpecializationConstant> specializationConstants,
+            math::uint3 computeGroupSize,
             bool isDefaultMaterial) const;
 
     MaterialParser const& getMaterialParser() const noexcept { return *mMaterialParser; }

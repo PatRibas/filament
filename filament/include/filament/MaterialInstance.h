@@ -28,6 +28,7 @@
 #include <utils/Slice.h>
 
 #include <math/mathfwd.h>
+#include <math/vec3.h>
 
 #include <string_view>
 #include <type_traits>
@@ -125,6 +126,12 @@ public:
      * @return the name associated with this instance
      */
     const char* UTILS_NONNULL getName() const noexcept;
+
+    /**
+     * Returns the resolved local workgroup size (x, y, z) of the associated Material.
+     * Only meaningful when the associated Material is in the compute domain.
+     */
+    math::uint3 getGroupSize() const noexcept;
 
     /**
      * Set a uniform by name

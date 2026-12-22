@@ -22,6 +22,8 @@
 
 #include <backend/Program.h>
 
+#include <math/vec3.h>
+
 #include <utils/FixedCapacityVector.h>
 
 #include <cstdint>
@@ -47,6 +49,7 @@ struct ProgramSpecialization {
     Variant variant;
     DynamicSpecConstKey specKey;
     utils::Slice<const backend::Program::SpecializationConstant> specializationConstants;
+    math::uint3 computeGroupSize = { 1, 1, 1 };
 
     size_t hash() const noexcept;
     bool operator==(ProgramSpecialization const& rhs) const noexcept;

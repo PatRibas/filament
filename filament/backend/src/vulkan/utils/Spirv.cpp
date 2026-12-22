@@ -48,6 +48,9 @@ void getTransformedConstantInst(Program::SpecializationConstant const& value, ui
         float const fval = std::get<float>(value);
         inst[OP] = (4 << 16) | spv::Op::OpConstant;
         inst[VALUE] = *reinterpret_cast<uint32_t const*>(&fval);
+    } else if (std::holds_alternative<uint32_t>(value)) {
+        inst[OP] = (4 << 16) | spv::Op::OpConstant;
+        inst[VALUE] = std::get<uint32_t>(value);
     } else {
         int const ival = std::get<int>(value);
         inst[OP] = (4 << 16) | spv::Op::OpConstant;

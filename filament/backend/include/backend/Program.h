@@ -19,6 +19,8 @@
 
 #include <backend/DriverEnums.h>
 
+#include <math/vec3.h>
+
 #include <utils/CString.h>
 #include <utils/FixedCapacityVector.h>
 #include <utils/Invocable.h>
@@ -56,7 +58,7 @@ public:
         DescriptorSetLayout layout;
     };
 
-    using SpecializationConstant = std::variant<int32_t, float, bool>;
+    using SpecializationConstant = std::variant<int32_t, float, bool, uint32_t>;
     using DescriptorSetLayoutArray = utils::FixedCapacityVector<DescriptorSetLayoutBinding>;
 
     struct Uniform { // For ES2 support
@@ -119,6 +121,15 @@ public:
 
     Program& multiview(bool multiview) noexcept;
 
+    // Internal SPIR-V / shader constant IDs used by filamat and backends to bind
+    // Program::getComputeGroupSize() at pipeline/program creation time without occupying
+    // ReservedSpecializationConstants slots.
+    static constexpr uint32_t COMPUTE_GROUP_SIZE_SPEC_ID_X = 65533;
+    static constexpr uint32_t COMPUTE_GROUP_SIZE_SPEC_ID_Y = 65534;
+    static constexpr uint32_t COMPUTE_GROUP_SIZE_SPEC_ID_Z = 65535;
+
+    Program& computeGroupSize(math::uint3 groupSize) noexcept;
+
     // For ES2 support only...
     Program& uniforms(uint32_t index, utils::CString name, UniformInfo uniforms);
     Program& attributes(AttributesInfo attributes) noexcept;
@@ -136,6 +147,8 @@ public:
     auto const& getShaderLanguage() const { return mShaderLanguage; }
 
     bool isMultiview() const noexcept { return mMultiview; }
+
+    math::uint3 getComputeGroupSize() const noexcept { return mComputeGroupSize; }
 
     CompilerPriorityQueue getPriorityQueue() const noexcept { return mPriorityQueue; }
 
@@ -208,6 +221,7 @@ private:
     // determine whether shader code replacement for the num_views should be performed.
     // This variable could be promoted as a more generic variable later if other similar needs occur.
     bool mMultiview = false;
+    math::uint3 mComputeGroupSize = { 0, 0, 0 };
 };
 
 } // namespace filament::backend

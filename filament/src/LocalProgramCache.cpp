@@ -50,7 +50,8 @@ LocalProgramCache& LocalProgramCache::operator=(LocalProgramCache const& other) 
         // The copy releases its programs in terminate(), so it must acquire its own references.
         mMaterial->getDefinition().acquirePrograms(mMaterial->getEngine(),
                 mCachedPrograms.as_slice(), mMaterial->getMaterialParser(),
-                mSpecializationConstants.get(), mMaterial->isDefaultMaterial());
+                mSpecializationConstants.get(), mMaterial->getGroupSize(),
+                mMaterial->isDefaultMaterial());
     }
 
     return *this;
@@ -74,7 +75,7 @@ void LocalProgramCache::initializeForMaterial(FEngine& engine, FMaterial const& 
 
     material.getDefinition().acquirePrograms(engine, mCachedPrograms.as_slice(),
             material.getMaterialParser(), mSpecializationConstants.get(),
-            material.isDefaultMaterial());
+            material.getGroupSize(), material.isDefaultMaterial());
 }
 
 Handle<HwProgram> LocalProgramCache::prepareProgramSlow(DriverApi& driver, Variant const variant,
@@ -117,6 +118,7 @@ ProgramSpecialization LocalProgramCache::getProgramSpecialization(Variant const 
         .variant = variant,
         .specKey = specKey,
         .specializationConstants = mSpecializationConstants.get(),
+        .computeGroupSize = mMaterial->getGroupSize(),
     };
 }
 
@@ -126,7 +128,7 @@ void LocalProgramCache::terminate(FEngine& engine) {
     // We only release programs here; the material definition is released by the material.
     mMaterial->getDefinition().releasePrograms(engine, mCachedPrograms.as_slice(),
             mMaterial->getMaterialParser(), mSpecializationConstants.get(),
-            mMaterial->isDefaultMaterial());
+            mMaterial->getGroupSize(), mMaterial->isDefaultMaterial());
 }
 
 void LocalProgramCache::clear(FEngine& engine) {
@@ -134,7 +136,7 @@ void LocalProgramCache::clear(FEngine& engine) {
 
     mMaterial->getDefinition().releasePrograms(engine, mCachedPrograms.as_slice(),
             mMaterial->getMaterialParser(), mSpecializationConstants.get(),
-            mMaterial->isDefaultMaterial());
+            mMaterial->getGroupSize(), mMaterial->isDefaultMaterial());
 }
 
 void LocalProgramCache::filterForGetProgram(DynamicSpecConstKey& specKey) const noexcept {
@@ -235,12 +237,12 @@ void LocalProgramCache::setConstantsImpl(
 
     // Release old resources...
     definition.releasePrograms(engine, mCachedPrograms.as_slice(), materialParser,
-            mSpecializationConstants.get(), isDefaultMaterial);
+            mSpecializationConstants.get(), mMaterial->getGroupSize(), isDefaultMaterial);
 
     // Then acquire new ones.
     mSpecializationConstants = internPool.acquire(std::move(constants));
     definition.acquirePrograms(engine, mCachedPrograms.as_slice(), materialParser,
-            mSpecializationConstants.get(), isDefaultMaterial);
+            mSpecializationConstants.get(), mMaterial->getGroupSize(), isDefaultMaterial);
 }
 
 template int32_t LocalProgramCache::getConstant<int32_t>(uint32_t id) const noexcept;

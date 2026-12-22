@@ -43,6 +43,8 @@
 #include <backend/Handle.h>
 #include <backend/Program.h>
 
+#include <math/vec3.h>
+
 #include <utils/compiler.h>
 #include <utils/CString.h>
 #include <utils/debug.h>
@@ -168,6 +170,7 @@ public:
     BlendingMode getBlendingMode() const noexcept { return mDefinition.blendingMode; }
     VertexDomain getVertexDomain() const noexcept { return mDefinition.vertexDomain; }
     MaterialDomain getMaterialDomain() const noexcept { return mDefinition.materialDomain; }
+    math::uint3 getGroupSize() const noexcept { return mGroupSize; }
     CullingMode getCullingMode() const noexcept { return mDefinition.cullingMode; }
     TransparencyMode getTransparencyMode() const noexcept { return mDefinition.transparencyMode; }
     bool isColorWriteEnabled() const noexcept { return mDefinition.rasterState.colorWrite; }
@@ -310,6 +313,8 @@ private:
     bool computeHasMotionVectorsVariant() const noexcept;
 
     MaterialDefinition const& mDefinition;
+
+    math::uint3 mGroupSize = { 1, 1, 1 };
 
     bool mIsDefaultMaterial = false;
 

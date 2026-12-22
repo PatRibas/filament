@@ -216,6 +216,16 @@ enum class MaterialDomain : uint8_t {
 };
 
 /**
+ * Workgroup dimensionality hints for automatic compute workgroup sizing.
+ */
+enum class WorkGroupDomains : uint8_t {
+    WORK_GROUP_UNSET = 0, //!< workgroup domain not set
+    WORK_GROUP_1D = 1,    //!< 1D compute dispatch
+    WORK_GROUP_2D = 2,    //!< 2D compute dispatch
+    WORK_GROUP_3D = 3,    //!< 3D compute dispatch
+};
+
+/**
  * Specular occlusion
  */
 enum class SpecularAmbientOcclusion : uint8_t {

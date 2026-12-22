@@ -971,6 +971,7 @@ Program MaterialDefinition::getComputeProgram(FEngine const& engine, MaterialPar
         program.descriptorBindings(+COMPUTE_DESCRIPTOR_SET,
                 programDescriptorBindings[+DescriptorSetBindingPoints::PER_MATERIAL]);
     }
+    program.computeGroupSize(specialization.computeGroupSize);
     program.specializationConstants(FixedCapacityVector<Program::SpecializationConstant>(
             specialization.specializationConstants));
     program.pushConstants(ShaderStage::COMPUTE, pushConstants[uint8_t(ShaderStage::COMPUTE)]);
@@ -1103,6 +1104,7 @@ void MaterialDefinition::acquirePrograms(FEngine& engine,
         Slice<Handle<HwProgram>> programCache,
         MaterialParser const& parser,
         Slice<const Program::SpecializationConstant> specializationConstants,
+        math::uint3 const computeGroupSize,
         bool isDefaultMaterial) const {
     bool const useCache =
             engine.features.engine.enable_program_cache && parser == *mMaterialParser;
@@ -1115,6 +1117,7 @@ void MaterialDefinition::acquirePrograms(FEngine& engine,
     ProgramSpecialization specialization = {
         .definitionId = uniqueId,
         .specializationConstants = specializationConstants,
+        .computeGroupSize = computeGroupSize,
     };
 
     // We acquire an entry for all variants in the program cache, but we don't compile them.
@@ -1182,6 +1185,7 @@ void MaterialDefinition::acquirePrograms(FEngine& engine,
 void MaterialDefinition::releasePrograms(FEngine& engine,
         Slice<Handle<HwProgram>> programCache, MaterialParser const& parser,
         Slice<const Program::SpecializationConstant> specializationConstants,
+        math::uint3 const computeGroupSize,
         bool isDefaultMaterial) const {
     bool const useCache =
             engine.features.engine.enable_program_cache && parser == *mMaterialParser;
@@ -1194,6 +1198,7 @@ void MaterialDefinition::releasePrograms(FEngine& engine,
     ProgramSpecialization specialization = {
         .definitionId = uniqueId,
         .specializationConstants = specializationConstants,
+        .computeGroupSize = computeGroupSize,
     };
 
     for (auto variant: getVariants()) {

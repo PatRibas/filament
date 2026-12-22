@@ -468,11 +468,6 @@ MaterialBuilder& MaterialBuilder::require(VertexAttribute const attribute) noexc
     return *this;
 }
 
-MaterialBuilder& MaterialBuilder::groupSize(math::uint3 const groupSize) noexcept {
-    mGroupSize = groupSize;
-    return *this;
-}
-
 MaterialBuilder& MaterialBuilder::useDefaultDepthVariant() noexcept {
     mUseDefaultDepthVariant = true;
     return *this;
@@ -1063,7 +1058,6 @@ void MaterialBuilder::prepareToBuild(MaterialInfo& info) noexcept {
     info.instanced = mInstanced;
     info.vertexDomainDeviceJittered = mVertexDomainDeviceJittered;
     info.featureLevel = mFeatureLevel;
-    info.groupSize = mGroupSize;
     info.stereoscopicType = mStereoscopicType;
     info.stereoscopicEyeCount = mStereoscopicEyeCount;
 

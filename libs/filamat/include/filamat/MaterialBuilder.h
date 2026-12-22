@@ -671,9 +671,6 @@ public:
      */
     MaterialBuilder& useLegacyMorphing() noexcept;
 
-    //! specify compute kernel group size
-    MaterialBuilder& groupSize(filament::math::uint3 groupSize) noexcept;
-
     /**
      * Force Filament to use its default variant for depth passes. Useful if a material provides a
      * custom vertex shader which can be skipped during depth-only passes.
@@ -1003,8 +1000,6 @@ private:
     float mMaskThreshold = 0.4f;
     float mSpecularAntiAliasingVariance = 0.15f;
     float mSpecularAntiAliasingThreshold = 0.2f;
-
-    filament::math::uint3 mGroupSize = { 1, 1, 1 };
 
     bool mShadowMultiplier = false;
     bool mTransparentShadow = false;

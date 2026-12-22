@@ -30,6 +30,7 @@
 #include <utils/Slice.h>
 
 #include <math/mathfwd.h>
+#include <math/vec3.h>
 
 #include <string_view>
 #include <type_traits>
@@ -74,6 +75,7 @@ public:
     using RefractionType = filament::RefractionType;
     using ReflectionMode = filament::ReflectionMode;
     using MaterialDomain = filament::MaterialDomain;
+    using WorkGroupDomains = filament::WorkGroupDomains;
 
     using ParameterType = backend::UniformType;
     using Precision = backend::Precision;
@@ -206,6 +208,24 @@ public:
         Builder& uboBatching(UboBatchingMode uboBatchingMode) noexcept;
 
         /**
+         * Sets an explicit workgroup size for this material. This is only taken into account if
+         * this material is in the compute domain, and is mutually exclusive with
+         * groupSizeAutomatic(). Each component must be >= 1.
+         * @param groupSize The workgroup size (x, y, z) to use for this material.
+         * @return Reference to this Builder for chaining calls.
+         */
+        Builder& groupSize(math::uint3 groupSize) noexcept;
+
+        /**
+         * Configures this material to choose a workgroup size automatically based on the target
+         * hardware/platform and dispatch dimensionality. This is only taken into account if this
+         * material is in the compute domain, and is mutually exclusive with groupSize().
+         * @param domain The dimensionality of the compute dispatch.
+         * @return Reference to this Builder for chaining calls.
+         */
+        Builder& groupSizeAutomatic(WorkGroupDomains domain) noexcept;
+
+        /**
          * Creates the Material object and returns a pointer to it.
          *
          * @param engine Reference to the filament::Engine to associate this Material with.
@@ -322,6 +342,9 @@ public:
     //! Returns the material domain of this material.
     //! The material domain determines how the material is used.
     MaterialDomain getMaterialDomain() const noexcept;
+
+    //! Returns the workgroup size of this material (compute domain only).
+    math::uint3 getGroupSize() const noexcept;
 
     //! Returns the default culling mode of this material.
     CullingMode getCullingMode() const noexcept;

@@ -4255,7 +4255,8 @@ class TestJavaGen(unittest.TestCase):
             self.assertIn("using namespace filamat;", cpp_src)
             self.assertIn("Java_com_google_android_filament_filamat_MaterialBuilder_nCreateMaterialBuilder", cpp_src)
             self.assertIn("Java_com_google_android_filament_filamat_MaterialBuilder_nBuilderBuild", cpp_src)
-            self.assertIn("that->groupSize(uint3{(uint32_t)groupSizex, (uint32_t)groupSizey, (uint32_t)groupSizez});", cpp_src)
+            self.assertIn("Java_com_google_android_filament_filamat_MaterialBuilder_nBuffer", cpp_src)
+            self.assertIn("Java_com_google_android_filament_filamat_MaterialBuilder_nImage", cpp_src)
 
     def test_struct_slice_return_and_pojo_flags(self):
         """Verify utils::Slice<const Struct> return marshalling and UTILS_APIGEN_FLAGS in POJO structs."""

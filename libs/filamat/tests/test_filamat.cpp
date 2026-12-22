@@ -2293,6 +2293,50 @@ TEST_F(MaterialCompiler, ComputeMaterialImageTypes2DArray3D) {
     EXPECT_TRUE(result.isValid());
 }
 
+TEST_F(MaterialCompiler, ComputeMaterialGroupSizeSpecIdsWithoutReservedSpecConstants) {
+    const std::string computeCode(R"(
+        void compute() {
+            uint idx = getGlobalInvocationID().x;
+        }
+    )");
+
+    MaterialBuilder builder;
+    builder.name("ComputeGroupSizeSpecIds");
+    builder.materialDomain(MaterialBuilder::MaterialDomain::COMPUTE);
+    builder.material(computeCode.c_str());
+
+    MaterialBuilder::PropertyList allProperties{ false };
+    std::string const glslSpirv = builder.peek(ShaderStage::COMPUTE,
+            {
+                ShaderModel::DESKTOP,
+                MaterialBuilder::TargetApi::VULKAN,
+                MaterialBuilder::TargetLanguage::SPIRV,
+                FeatureLevel::FEATURE_LEVEL_3,
+            },
+            allProperties);
+    EXPECT_NE(glslSpirv.find("layout(local_size_x_id = 65533, local_size_y_id = 65534, "
+                             "local_size_z_id = 65535) in;"),
+            std::string::npos);
+    EXPECT_EQ(glslSpirv.find("local_size_x_id = 12"), std::string::npos);
+
+    std::string const glslOpenGL = builder.peek(ShaderStage::COMPUTE,
+            {
+                ShaderModel::DESKTOP,
+                MaterialBuilder::TargetApi::OPENGL,
+                MaterialBuilder::TargetLanguage::GLSL,
+                FeatureLevel::FEATURE_LEVEL_3,
+            },
+            allProperties);
+    EXPECT_NE(glslOpenGL.find("layout(local_size_x = SPIRV_CROSS_CONSTANT_ID_65533, "
+                              "local_size_y = SPIRV_CROSS_CONSTANT_ID_65534, "
+                              "local_size_z = SPIRV_CROSS_CONSTANT_ID_65535) in;"),
+            std::string::npos);
+    EXPECT_EQ(glslOpenGL.find("SPIRV_CROSS_CONSTANT_ID_12"), std::string::npos);
+
+    const Package result = builder.build(*jobSystem);
+    EXPECT_TRUE(result.isValid());
+}
+
 TEST_F(MaterialCompiler, SharedSsboMultiStageAndUnoptimizedEssl) {
     // Surface material sharing a standard GLSL SSBO struct (with explicit precision qualifiers so
     // vertex and mobile fragment stages agree) across vertex and fragment stages, plus a
@@ -2679,8 +2723,7 @@ TEST_F(MaterialCompiler, ComputeGettersAllBackends) {
         ASSERT_TRUE(postProcessor.process(rawGlsl, config, &glslOut, nullptr, nullptr, nullptr));
         EXPECT_NE(glslOut.find("gl_WorkGroupID"), std::string::npos);
         EXPECT_NE(glslOut.find("gl_NumWorkGroups"), std::string::npos);
-        // Constant local_size_x/y/z is folded by spirv-opt under PERFORMANCE optimization.
-        EXPECT_NE(rawGlsl.find("gl_WorkGroupSize"), std::string::npos);
+        EXPECT_NE(glslOut.find("gl_WorkGroupSize"), std::string::npos);
         EXPECT_NE(glslOut.find("gl_LocalInvocationID"), std::string::npos);
         EXPECT_NE(glslOut.find("gl_LocalInvocationIndex"), std::string::npos);
         EXPECT_NE(glslOut.find("gl_GlobalInvocationID"), std::string::npos);
@@ -2747,6 +2790,7 @@ TEST_F(MaterialCompiler, ComputeGettersAllBackends) {
         EXPECT_NE(wgslOut.find("@builtin(local_invocation_id)"), std::string::npos);
         EXPECT_NE(wgslOut.find("@builtin(local_invocation_index)"), std::string::npos);
         EXPECT_NE(wgslOut.find("@builtin(global_invocation_id)"), std::string::npos);
+        EXPECT_NE(wgslOut.find("@id(65533)"), std::string::npos);
     }
 #endif
 }

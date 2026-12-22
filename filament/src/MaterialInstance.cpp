@@ -433,6 +433,10 @@ TransparencyMode MaterialInstance::getTransparencyMode() const noexcept {
     return downcast(this)->getTransparencyMode();
 }
 
+math::uint3 MaterialInstance::getGroupSize() const noexcept {
+    return downcast(this)->getMaterial()->getGroupSize();
+}
+
 CullingMode MaterialInstance::getCullingMode() const noexcept {
     return downcast(this)->getCullingMode();
 }
