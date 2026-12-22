@@ -76,7 +76,7 @@ public:
           mSize(0),
           mUnusedCount(0) {
         DescriptorCount const actual = mCount * capacity;
-        VkDescriptorPoolSize sizes[4];
+        VkDescriptorPoolSize sizes[5];
         uint8_t npools = 0;
         if (actual.ubo) {
             sizes[npools++] = {
@@ -88,6 +88,12 @@ public:
             sizes[npools++] = {
                 .type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC,
                 .descriptorCount = actual.dynamicUbo,
+            };
+        }
+        if (actual.storageBuffer) {
+            sizes[npools++] = {
+                .type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                .descriptorCount = actual.storageBuffer,
             };
         }
         if (actual.sampler) {
@@ -411,23 +417,27 @@ void VulkanDescriptorSetCache::commit(VulkanCommandBuffer* commands,
 void VulkanDescriptorSetCache::updateBuffer(fvkmemory::resource_ptr<VulkanDescriptorSet> set,
         uint8_t binding, fvkmemory::resource_ptr<VulkanBufferObject> bufferObject,
         VkDeviceSize offset, VkDeviceSize size) noexcept {
+    if (UTILS_VERY_UNLIKELY(!bufferObject)) {
+        return;
+    }
     auto const& bitmask = set->getLayout()->bitmask;
     size_t const vbit = binding + fvkutils::getVertexStageShift<fvkutils::UniformBufferBitmask>();
     size_t const fbit = binding + fvkutils::getFragmentStageShift<fvkutils::UniformBufferBitmask>();
     bool const isDynamic = set->dynamicUboMask.test(vbit) || set->dynamicUboMask.test(fbit);
     bool const isStatic = bitmask.ubo.test(vbit) || bitmask.ubo.test(fbit);
-    if (UTILS_VERY_UNLIKELY(!isDynamic && !isStatic)) {
+    bool const isStorage = set->storageBufferMask.test(vbit) || set->storageBufferMask.test(fbit);
+    if (UTILS_VERY_UNLIKELY(!isDynamic && !isStatic && !isStorage)) {
         return;
     }
 
     VkDescriptorBufferInfo const info = {
         .buffer = bufferObject->getVkBuffer(),
         .offset = offset,
-        .range = size,
+        .range = size ? size : VK_WHOLE_SIZE,
     };
     VkDescriptorType const type = isDynamic
             ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC
-            : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+            : (isStorage ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
     VkWriteDescriptorSet descriptorWrite = {
         .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
         .dstSet = set->getVkSet(),
@@ -500,10 +510,11 @@ void VulkanDescriptorSetCache::cloneSet(fvkmemory::resource_ptr<VulkanDescriptor
     // Each bitmask denotes a binding index, and separated into two stages - vertex and buffer
     // We fold the two stages into just the lower half of the bits to denote a combined set of
     // bindings.
-    Bitmask const ubo = layout->bitmask.ubo | layout->bitmask.dynamicUbo;
+    Bitmask const buffers =
+            layout->bitmask.ubo | layout->bitmask.dynamicUbo | layout->bitmask.storageBuffer;
     // Don't copy the samplers in the mask
     Bitmask samplers = layout->bitmask.sampler ^ samplerMask;
-    Bitmask const copyBindings = foldBitsInHalf(ubo | samplers);
+    Bitmask const copyBindings = foldBitsInHalf(buffers | samplers);
 
     VkDescriptorSet const srcSet = set->getVkSet();
     copySet(srcSet, newSet, copyBindings);

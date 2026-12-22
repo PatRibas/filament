@@ -715,6 +715,23 @@ void VulkanDriver::updateDescriptorSetBuffer(
 
     auto set = resource_ptr<VulkanDescriptorSet>::cast(&mResourceManager, dsh);
     auto buffer = resource_ptr<VulkanBufferObject>::cast(&mResourceManager, boh);
+    if (buffer) {
+        size_t const vbit =
+                binding + fvkutils::getVertexStageShift<fvkutils::UniformBufferBitmask>();
+        size_t const fbit =
+                binding + fvkutils::getFragmentStageShift<fvkutils::UniformBufferBitmask>();
+        if (set->storageBufferMask.test(vbit) || set->storageBufferMask.test(fbit)) {
+            auto const& limits = mContext.getPhysicalDeviceLimits();
+            uint32_t const effectiveSize = size ? size : (buffer->byteCount - offset);
+            FILAMENT_CHECK_PRECONDITION(limits.minStorageBufferOffsetAlignment == 0 ||
+                    (offset % limits.minStorageBufferOffsetAlignment) == 0)
+                    << "Storage buffer offset (" << offset << ") must be aligned to "
+                    << limits.minStorageBufferOffsetAlignment << " bytes.";
+            FILAMENT_CHECK_PRECONDITION(effectiveSize <= limits.maxStorageBufferRange)
+                    << "Storage buffer range (" << effectiveSize << ") exceeds "
+                    << limits.maxStorageBufferRange << " bytes.";
+        }
+    }
     mDescriptorSetCache.updateBuffer(set, binding, buffer, offset, size);
 }
 
@@ -2147,17 +2164,21 @@ FeatureLevel VulkanDriver::getFeatureLevel() {
         return FeatureLevel::FEATURE_LEVEL_1;
     }
 
-    // If the max sampler counts do not meet FL2 standards, then this is an FL1 device.
+    // If the max sampler or SSBO counts do not meet FL2 standards, then this is an FL1 device.
     const auto& fl2 = FEATURE_LEVEL_CAPS[+FeatureLevel::FEATURE_LEVEL_2];
     if (limits.maxPerStageDescriptorSamplers < fl2.MAX_VERTEX_SAMPLER_COUNT  ||
-        limits.maxPerStageDescriptorSamplers < fl2.MAX_FRAGMENT_SAMPLER_COUNT) {
+        limits.maxPerStageDescriptorSamplers < fl2.MAX_FRAGMENT_SAMPLER_COUNT ||
+        limits.maxPerStageDescriptorStorageBuffers < fl2.MAX_SSBO_COUNT ||
+        limits.maxDescriptorSetStorageBuffers < fl2.MAX_SSBO_COUNT) {
         return FeatureLevel::FEATURE_LEVEL_1;
     }
 
-    // If the max sampler counts do not meet FL3 standards, then this is an FL2 device.
+    // If the max sampler or SSBO counts do not meet FL3 standards, then this is an FL2 device.
     const auto& fl3 = FEATURE_LEVEL_CAPS[+FeatureLevel::FEATURE_LEVEL_3];
-    if (limits.maxPerStageDescriptorSamplers < fl3.MAX_VERTEX_SAMPLER_COUNT||
-        limits.maxPerStageDescriptorSamplers < fl3.MAX_FRAGMENT_SAMPLER_COUNT) {
+    if (limits.maxPerStageDescriptorSamplers < fl3.MAX_VERTEX_SAMPLER_COUNT ||
+        limits.maxPerStageDescriptorSamplers < fl3.MAX_FRAGMENT_SAMPLER_COUNT ||
+        limits.maxPerStageDescriptorStorageBuffers < fl3.MAX_SSBO_COUNT ||
+        limits.maxDescriptorSetStorageBuffers < fl3.MAX_SSBO_COUNT) {
         return FeatureLevel::FEATURE_LEVEL_2;
     }
 

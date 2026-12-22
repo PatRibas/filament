@@ -138,9 +138,10 @@ BitmaskGroup fromBackendLayout(DescriptorSetLayout const& layout) {
                 fromStageFlags(descriptor.stageFlags, descriptor.binding, mask.inputAttachment);
                 break;
             }
-            case DescriptorType::SHADER_STORAGE_BUFFER:
-                PANIC_POSTCONDITION("Shader storage is not supported");
+            case DescriptorType::SHADER_STORAGE_BUFFER: {
+                fromStageFlags(descriptor.stageFlags, descriptor.binding, mask.storageBuffer);
                 break;
+            }
         }
     }
     return mask;
@@ -204,6 +205,7 @@ VulkanDescriptorSet::VulkanDescriptorSet(fvkmemory::resource_ptr<VulkanDescripto
         OnRecycle&& onRecycleFn, VkDescriptorSet vkSet)
     : boundLayout(layout->getVkLayout()),
       dynamicUboMask(layout->bitmask.dynamicUbo),
+      storageBufferMask(layout->bitmask.storageBuffer),
       uniqueDynamicUboCount(layout->count.dynamicUbo),
       mLayout(layout),
       mCurrentSetIndex(0) {

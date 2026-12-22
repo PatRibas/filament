@@ -68,43 +68,39 @@ struct VulkanDescriptorSetLayout : public HwDescriptorSetLayout, fvkmemory::Reso
     struct Bitmask {
         fvkutils::UniformBufferBitmask ubo;               // 16 bytes
         fvkutils::UniformBufferBitmask dynamicUbo;        // 16 bytes
+        fvkutils::UniformBufferBitmask storageBuffer;     // 16 bytes
         fvkutils::SamplerBitmask sampler;                 // 16 bytes
         fvkutils::InputAttachmentBitmask inputAttachment; // 16 bytes
 
         // This is a subset of the sampler field.
         fvkutils::SamplerBitmask externalSampler; // 16 bytes
 
-        bool operator==(Bitmask const& right) const {
-            return ubo == right.ubo && dynamicUbo == right.dynamicUbo && sampler == right.sampler &&
-                   inputAttachment == right.inputAttachment &&
-                   externalSampler == right.externalSampler;
-        }
+        bool operator==(Bitmask const& right) const noexcept = default;
 
         static Bitmask fromLayoutDescription(DescriptorSetLayout const& layout);
     };
-    static_assert(sizeof(Bitmask) == 80);
+    static_assert(sizeof(Bitmask) == 96);
 
     // This is a convenience struct to quickly check layout compatibility in terms of descriptor set
     // pools.
     struct Count {
         uint32_t ubo = 0;
         uint32_t dynamicUbo = 0;
+        uint32_t storageBuffer = 0;
         uint32_t sampler = 0;
         uint32_t inputAttachment = 0;
 
         inline uint32_t total() const {
-            return ubo + dynamicUbo + sampler + inputAttachment;
+            return ubo + dynamicUbo + storageBuffer + sampler + inputAttachment;
         }
 
-        bool operator==(Count const& right) const noexcept {
-            return ubo == right.ubo && dynamicUbo == right.dynamicUbo && sampler == right.sampler &&
-                   inputAttachment == right.inputAttachment;
-        }
+        bool operator==(Count const& right) const noexcept = default;
 
         static inline Count fromLayoutBitmask(Bitmask const& mask) {
             return {
                 .ubo = collapsedCount(mask.ubo),
                 .dynamicUbo = collapsedCount(mask.dynamicUbo),
+                .storageBuffer = collapsedCount(mask.storageBuffer),
                 .sampler = collapsedCount(mask.sampler),
                 .inputAttachment = collapsedCount(mask.inputAttachment),
             };
@@ -116,6 +112,7 @@ struct VulkanDescriptorSetLayout : public HwDescriptorSetLayout, fvkmemory::Reso
             Count ret;
             ret.ubo = ubo * mult;
             ret.dynamicUbo = dynamicUbo * mult;
+            ret.storageBuffer = storageBuffer * mult;
             ret.sampler = sampler * mult;
             ret.inputAttachment = inputAttachment * mult;
             return ret;
@@ -196,6 +193,7 @@ public:
     fvkmemory::resource_ptr<VulkanDescriptorSetLayout> getLayout() const { return mLayout; }
 
     fvkutils::UniformBufferBitmask const& dynamicUboMask;
+    fvkutils::UniformBufferBitmask const& storageBufferMask;
     uint8_t const uniqueDynamicUboCount;
 
     // Flag to indicate if the current layout needs to be recreated or not.

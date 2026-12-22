@@ -1556,6 +1556,8 @@ void VulkanPlatform::createLogicalDeviceAndQueues(
         .samplerAnisotropy = features.samplerAnisotropy,
         .textureCompressionETC2 = features.textureCompressionETC2,
         .textureCompressionBC = features.textureCompressionBC,
+        .vertexPipelineStoresAndAtomics = features.vertexPipelineStoresAndAtomics,
+        .fragmentStoresAndAtomics = features.fragmentStoresAndAtomics,
     };
 
     VkPhysicalDeviceFeatures2 enabledFeatures2 = {
