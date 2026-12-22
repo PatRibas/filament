@@ -38,6 +38,7 @@ public:
     struct BindGroupEntryInfo final {
         uint8_t binding = 0;
         bool hasDynamicOffset = false;
+        bool isStorageBuffer = false;
     };
 
     WebGPUDescriptorSetLayout(DescriptorSetLayout const&, wgpu::Device const&);

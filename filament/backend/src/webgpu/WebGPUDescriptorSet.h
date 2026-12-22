@@ -26,6 +26,7 @@
 #include <webgpu/webgpu_cpp.h>
 
 #include <array>
+#include <bitset>
 #include <cstdint>
 #include <vector>
 
@@ -53,6 +54,9 @@ public:
      * `lockAndReturn` is called).
      */
     void addEntry(unsigned int index, wgpu::BindGroupEntry&& entry);
+
+    [[nodiscard]] bool hasBinding(unsigned int index) const;
+    [[nodiscard]] bool isStorageBufferBinding(unsigned int index) const;
 
     /**
      * Finalizes the descriptor set by creating the wgpu::BindGroup. After this call, the
@@ -82,6 +86,7 @@ public:
 private:
     wgpu::BindGroupLayout mLayout = nullptr;
     std::array<uint8_t, MAX_WEBGPU_BINDINGS_PER_SET> mEntryIndexByBinding{};
+    std::bitset<MAX_WEBGPU_BINDINGS_PER_SET> mIsStorageBufferByBinding{};
     std::vector<wgpu::BindGroupEntry> mEntries;
     const size_t mEntriesWithDynamicOffsetsCount;
     // This is created lazily when lockAndReturn is called.

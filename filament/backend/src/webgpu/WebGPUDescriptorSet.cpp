@@ -54,6 +54,10 @@ WebGPUDescriptorSet::WebGPUDescriptorSet(wgpu::BindGroupLayout const& layout,
     mEntries.resize(bindGroupEntries.size());
     for (size_t i = 0; i < bindGroupEntries.size(); ++i) {
         mEntries[i].binding = bindGroupEntries[i].binding;
+        if (bindGroupEntries[i].binding < MAX_WEBGPU_BINDINGS_PER_SET &&
+                bindGroupEntries[i].isStorageBuffer) {
+            mIsStorageBufferByBinding.set(bindGroupEntries[i].binding);
+        }
     }
 
     // Create a mapping from binding index to entry index for efficient lookup.
@@ -64,6 +68,14 @@ WebGPUDescriptorSet::WebGPUDescriptorSet(wgpu::BindGroupLayout const& layout,
         assert_invariant(entry.binding < mEntryIndexByBinding.size());
         mEntryIndexByBinding[entry.binding] = static_cast<uint8_t>(index);
     }
+}
+
+bool WebGPUDescriptorSet::hasBinding(const unsigned int index) const {
+    return index < mEntryIndexByBinding.size() && mEntryIndexByBinding[index] != INVALID_INDEX;
+}
+
+bool WebGPUDescriptorSet::isStorageBufferBinding(const unsigned int index) const {
+    return index < MAX_WEBGPU_BINDINGS_PER_SET && mIsStorageBufferByBinding.test(index);
 }
 
 void WebGPUDescriptorSet::addEntry(const unsigned int index, wgpu::BindGroupEntry&& entry) {

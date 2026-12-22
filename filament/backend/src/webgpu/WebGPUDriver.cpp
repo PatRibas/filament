@@ -1184,19 +1184,21 @@ FeatureLevel WebGPUDriver::getFeatureLevel() {
                       mDeviceLimits.maxSamplersPerShaderStage)
             : mDeviceLimits.maxSamplersPerShaderStage;
 
-    // If the max sampler counts do not meet FeatureLevel2 standards, then this is an FeatureLevel1
-    // device.
+    // If the max sampler or SSBO counts do not meet FeatureLevel2 standards, then this is a
+    // FeatureLevel1 device.
     const auto& featureLevel2 = FEATURE_LEVEL_CAPS[+FeatureLevel::FEATURE_LEVEL_2];
     if (maxSamplerCount < featureLevel2.MAX_VERTEX_SAMPLER_COUNT ||
-            maxSamplerCount < featureLevel2.MAX_FRAGMENT_SAMPLER_COUNT) {
+            maxSamplerCount < featureLevel2.MAX_FRAGMENT_SAMPLER_COUNT ||
+            mDeviceLimits.maxStorageBuffersPerShaderStage < featureLevel2.MAX_SSBO_COUNT) {
         return FeatureLevel::FEATURE_LEVEL_1;
     }
 
-    // If the max sampler counts do not meet FeatureLevel3 standards, then this is an FeatureLevel2
-    // device.
+    // If the max sampler or SSBO counts do not meet FeatureLevel3 standards, then this is a
+    // FeatureLevel2 device.
     const auto& featureLevel3 = FEATURE_LEVEL_CAPS[+FeatureLevel::FEATURE_LEVEL_3];
     if (maxSamplerCount < featureLevel3.MAX_VERTEX_SAMPLER_COUNT ||
-            maxSamplerCount < featureLevel3.MAX_FRAGMENT_SAMPLER_COUNT) {
+            maxSamplerCount < featureLevel3.MAX_FRAGMENT_SAMPLER_COUNT ||
+            mDeviceLimits.maxStorageBuffersPerShaderStage < featureLevel3.MAX_SSBO_COUNT) {
         return FeatureLevel::FEATURE_LEVEL_2;
     }
     return FeatureLevel::FEATURE_LEVEL_3;
@@ -2506,21 +2508,44 @@ void WebGPUDriver::updateDescriptorSetBuffer(Handle<HwDescriptorSet> descriptorS
         const backend::descriptor_binding_t binding, Handle<HwBufferObject> bufferObjectHandle,
         const uint32_t offset, const uint32_t size) {
     FWGPU_SYSTRACE_SCOPE();
+    if (UTILS_VERY_UNLIKELY(binding >= MAX_DESCRIPTOR_COUNT)) {
+        return;
+    }
     const auto bindGroup = handleCast<WebGPUDescriptorSet>(descriptorSetHandle);
     const auto buffer = handleCast<WebGPUBufferObject>(bufferObjectHandle);
-    if (!bindGroup->getIsLocked()) {
-        // TODO making assumptions that size and offset mean the same thing here.
-        FILAMENT_CHECK_PRECONDITION(offset % mDeviceLimits.minUniformBufferOffsetAlignment == 0)
-                << "Binding offset must be multiple of "
-                << mDeviceLimits.minUniformBufferOffsetAlignment << "But requested offset is "
-                << offset;
-        wgpu::BindGroupEntry entry{
-            .binding = static_cast<uint32_t>(binding * 2),
-            .buffer = buffer->getBuffer(),
-            .offset = offset,
-            .size = size };
-        bindGroup->addEntry(entry.binding, std::move(entry));
+    const uint32_t wBinding = static_cast<uint32_t>(binding * 2);
+    if (!buffer || !buffer->getBuffer() || bindGroup->getIsLocked() ||
+            !bindGroup->hasBinding(wBinding)) {
+        return;
     }
+    FILAMENT_CHECK_PRECONDITION(offset < buffer->byteCount && size <= buffer->byteCount - offset)
+            << "Buffer binding out of bounds: offset=" << offset << " size=" << size
+            << " byteCount=" << buffer->byteCount;
+    const bool isStorage = bindGroup->isStorageBufferBinding(wBinding);
+    const uint32_t alignment = isStorage
+            ? mDeviceLimits.minStorageBufferOffsetAlignment
+            : mDeviceLimits.minUniformBufferOffsetAlignment;
+    FILAMENT_CHECK_PRECONDITION(alignment == 0 || offset % alignment == 0)
+            << "Binding offset must be multiple of " << alignment
+            << " but requested offset is " << offset;
+    uint64_t effectiveSize = size ? uint64_t(size) : uint64_t(buffer->byteCount - offset);
+    if (isStorage) {
+        effectiveSize = std::min<uint64_t>(
+                (effectiveSize + (FILAMENT_WEBGPU_BUFFER_SIZE_MODULUS - 1)) &
+                        ~uint64_t(FILAMENT_WEBGPU_BUFFER_SIZE_MODULUS - 1),
+                buffer->getBuffer().GetSize() - offset);
+    }
+    const uint64_t maxRange = isStorage
+            ? mDeviceLimits.maxStorageBufferBindingSize
+            : mDeviceLimits.maxUniformBufferBindingSize;
+    FILAMENT_CHECK_PRECONDITION(effectiveSize <= maxRange)
+            << "Binding size " << effectiveSize << " exceeds limit " << maxRange;
+    wgpu::BindGroupEntry entry{
+        .binding = wBinding,
+        .buffer = buffer->getBuffer(),
+        .offset = offset,
+        .size = effectiveSize };
+    bindGroup->addEntry(entry.binding, std::move(entry));
 }
 
 void WebGPUDriver::updateDescriptorSetTexture(Handle<HwDescriptorSet> descriptorSetHandle,

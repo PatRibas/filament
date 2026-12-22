@@ -151,7 +151,14 @@ WebGPUDescriptorSetLayout::WebGPUDescriptorSetLayout(DescriptorSetLayout const& 
                 break;
             }
             case DescriptorType::SHADER_STORAGE_BUFFER: {
-                PANIC_POSTCONDITION("Shader storage is not supported");
+                wEntry.buffer.hasDynamicOffset =
+                        any(fEntry.flags & DescriptorFlags::DYNAMIC_OFFSET);
+                entryInfo.hasDynamicOffset = wEntry.buffer.hasDynamicOffset;
+                entryInfo.isStorageBuffer = true;
+                wEntry.buffer.type = (any(fEntry.flags & DescriptorFlags::READ_ONLY) ||
+                                             (wEntry.visibility & wgpu::ShaderStage::Vertex))
+                        ? wgpu::BufferBindingType::ReadOnlyStorage
+                        : wgpu::BufferBindingType::Storage;
                 break;
             }
             case DescriptorType::SAMPLER_EXTERNAL: {
